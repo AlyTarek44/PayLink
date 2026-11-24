@@ -175,7 +175,14 @@ Finally the customer is notified, and a nightly reconciliation against the bille
 
 
 ## 4. Non-functional requirements
-
+| ID | Quality | Requirement (with target) | How it is measured |
+| :--- | :--- | :--- | :--- |
+| NFR-1 | Performance | The system must sustain a throughput of 100 payments per second for 1 minute against the mock billers. | Load test |
+| NFR-2 | Correctness | Zero double charges and zero negative balances in the concurrency and duplicate tests. | Concurrency test and duplicate payment test |
+| NFR-3 | Resilience | A biller outage does not stop payments to other billers. | Fault injection / Integration test |
+| NFR-4 | Modifiability | Adding a biller touches only the Biller Integration module and configuration. | Architecture compliance analysis / Code diff inspection |
+| NFR-5 | Auditability | 100% of money movements have an audit record with who, when and why. | Audit log verification report |
+| NFR-6 | Testability | At least 70% line coverage on domain logic, measured in CI. | Code coverage report in CI |
 
 ## 5. Ambiguities, questions and decisions
 
