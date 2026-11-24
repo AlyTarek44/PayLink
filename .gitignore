@@ -1,0 +1,17 @@
+#docs 
+/docs/PayLink Year Work Project - Student Brief.pdf
+
+
+# Archives
+*.zip
+
+# IDEs & OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+
+test/
+.env
+
+.obsidian/
