@@ -1,0 +1,81 @@
+@startuml
+left to right direction
+skinparam nodesep 15
+skinparam ranksep 40
+skinparam usecase {
+  FontSize 12
+}
+skinparam packageStyle rectangle
+
+actor Customer
+actor Agent
+actor Admin
+actor "Support Employee" as SupportEmployee
+
+rectangle "PayLink" {
+
+  package "Account and Wallet" {
+    usecase "Register with basic\nverification (FR-1)" as UC1
+    usecase "Request upgrade to\nverified level (FR-2)" as UC2
+    usecase "Approve upgrade to\nverified level (FR-2)" as UC3
+    usecase "View wallet balance and\ntransaction history (FR-3)" as UC4
+    usecase "Top up wallet by simulated\ncard or agent cash (FR-4)" as UC5
+  }
+
+  package "Payments" {
+    usecase "View billers and\nrequired input fields (FR-7)" as UC7
+    usecase "Run bill inquiry and view\namount, fee, and total\n(FR-8, FR-16)" as UC8
+    usecase "Pay a bill\n(FR-9, FR-16, FR-18)" as UC9
+    usecase "Pay a bill as agent and\nearn commission (FR-17)" as UC10
+    usecase "Accept TopUpNet\nasynchronous callback (FR-14)" as UC14
+    usecase "Request refund of a\ncompleted payment (FR-27)" as UC15
+  }
+
+  package "Support" {
+    usecase "Search payment by reference\nand view full history (FR-20)" as UC11
+    usecase "Block or unblock\nan account (FR-21)" as UC12
+    usecase "Approve refund (FR-27)" as UC16
+    usecase "View reconciliation\nreport (FR-26)" as UC17
+  }
+
+  package "Administration" {
+    usecase "Manage billers and services:\nadd, edit, disable (FR-6)" as UC6
+    usecase "Edit fee and limit\nvalues (FR-24)" as UC13
+    usecase "View daily totals\nby biller (FR-28)" as UC18
+  }
+}
+
+actor ElectroCo <<external system>>
+actor AquaCo <<external system>>
+actor TopUpNet <<external system>>
+
+Customer -- UC1
+Customer -- UC2
+SupportEmployee -- UC3
+Customer -- UC4
+Customer -- UC5
+Agent -- UC5
+Customer -- UC7
+Customer -- UC8
+Customer -- UC9
+Agent -- UC10
+Customer -- UC15
+SupportEmployee -- UC11
+SupportEmployee -- UC12
+SupportEmployee -- UC16
+SupportEmployee -- UC17
+Admin -- UC6
+Admin -- UC13
+Admin -- UC18
+
+UC8 -- ElectroCo
+UC8 -- AquaCo
+UC8 -- TopUpNet
+UC9 -- ElectroCo
+UC9 -- AquaCo
+UC9 -- TopUpNet
+UC14 -- TopUpNet
+
+UC9 .> UC8 : <<include>>
+UC10 .> UC9 : <<extend>>
+@enduml
