@@ -16,8 +16,7 @@ rectangle "PayLink" {
 
   package "Account and Wallet" {
     usecase "Register with basic\nverification (FR-1)" as UC1
-    usecase "Request upgrade to\nverified level (FR-2)" as UC2
-    usecase "Approve upgrade to\nverified level (FR-2)" as UC3
+    usecase "Upgrade customer to\nverified level (FR-2)" as UC2
     usecase "View wallet balance and\ntransaction history (FR-3)" as UC4
     usecase "Top up wallet by simulated\ncard or agent cash (FR-4)" as UC5
   }
@@ -41,7 +40,6 @@ rectangle "PayLink" {
   package "Administration" {
     usecase "Manage billers and services:\nadd, edit, disable (FR-6)" as UC6
     usecase "Edit fee and limit\nvalues (FR-24)" as UC13
-    usecase "View daily totals\nby biller (FR-28)" as UC18
   }
 }
 
@@ -50,8 +48,7 @@ actor AquaCo <<external system>>
 actor TopUpNet <<external system>>
 
 Customer -- UC1
-Customer -- UC2
-SupportEmployee -- UC3
+Admin -- UC2
 Customer -- UC4
 Customer -- UC5
 Agent -- UC5
@@ -66,11 +63,9 @@ SupportEmployee -- UC16
 SupportEmployee -- UC17
 Admin -- UC6
 Admin -- UC13
-Admin -- UC18
 
 UC8 -- ElectroCo
 UC8 -- AquaCo
-UC8 -- TopUpNet
 UC9 -- ElectroCo
 UC9 -- AquaCo
 UC9 -- TopUpNet

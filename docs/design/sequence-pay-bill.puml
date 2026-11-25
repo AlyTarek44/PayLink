@@ -1,0 +1,115 @@
+@startuml
+title Pay a bill
+autonumber
+
+actor Customer
+participant API
+participant "Payment Processing" as PP
+participant "Fraud Checks" as Fraud
+participant "Fees and Commissions" as Fees
+participant "Accounts and Wallet" as Wallet
+participant "Biller Integration" as Biller
+participant "ElectroCo (external)" as EC
+participant Notifications
+
+note over Customer, API
+Customer is logged in.
+end note
+
+Customer -> API: Submit bill inquiry (meter number)
+API -> PP: Bill inquiry
+PP -> Biller: Inquire bill
+Biller -> EC: Bill inquiry (meter number)
+EC --> Biller: Amount due: 350.00 EGP
+Biller --> PP: Amount due: 350.00 EGP
+
+PP -> Fees: Calculate fee
+Fees --> PP: Fee: 2.50 EGP
+PP --> API: Quote total: 352.50 EGP
+API --> Customer: Show total: 352.50 EGP
+
+Customer -> API: Confirm payment (idempotency key)
+API -> PP: Confirm payment (idempotency key)
+PP -> PP: Check idempotency key
+
+alt New idempotency key
+    PP -> PP: Create payment
+    note over PP
+    State: Initiated
+    end note
+
+    PP -> Fraud: Run rules (blocked account, amount limits,\ndaily limit, velocity)
+    Fraud --> PP: Pass or rejection reason
+
+    alt Fraud rules pass
+        PP -> Wallet: Hold 352.50 EGP (HOLD);\navailable down, held up
+        Wallet --> PP: Hold placed or insufficient funds
+        note over Wallet
+        Every ledger entry in this flow is audited (who, when, why).
+        end note
+
+        alt Funds sufficient
+            note over PP
+            State: FundsHeld
+            end note
+
+            PP -> Biller: Pay 350.00 EGP (unique reference)
+            note over PP
+            State: SentToBiller
+            end note
+            Biller -> EC: Submit bill payment (unique reference)
+
+            alt ElectroCo confirms
+                EC --> Biller: Confirmed
+                Biller --> PP: Confirmed
+                PP -> Wallet: Capture hold as final charge\n(CHARGE: 352.50 EGP leaves the customer)
+                PP -> Wallet: Credit PayLink account\n(FEE_INCOME: +2.50 EGP, part of the 352.50)
+                opt Agent made the payment
+                    PP -> Wallet: Move 40% of the fee from PayLink account\nto agent wallet (COMMISSION: -1.00 / +1.00 EGP)
+                end
+                note over PP, Wallet
+                The customer pays 352.50 EGP once (350.00 bill + 2.50 fee).
+                On agent payments PayLink keeps 1.50 EGP of the fee.
+                end note
+                note over PP
+                State: Completed
+                end note
+                PP -> Notifications: Send completion notice
+                Notifications -> Customer: SMS
+                Notifications -> Customer: Push
+            else ElectroCo refuses
+                EC --> Biller: Refused
+                Biller --> PP: Refused
+                note over PP
+                State: Failed
+                end note
+                note over PP, Wallet
+                Hold release is shown in a separate refund diagram.
+                end note
+            else No response within 10 seconds
+                Biller --> PP: Timeout after 10 seconds
+                note over PP
+                State: Unknown
+                end note
+                note over PP, Wallet
+                Funds stay held and are never refunded automatically.
+                end note
+            end
+        else Funds insufficient
+            note over PP
+            State: Rejected
+            end note
+        end
+    else Fraud rule fails
+        note over PP
+        State: Rejected
+        end note
+    end
+
+    PP --> API: Return payment state and result
+else Duplicate idempotency key
+    PP --> API: Return original result
+end
+
+API --> Customer: Return result (Unknown: "being processed")
+@enduml
