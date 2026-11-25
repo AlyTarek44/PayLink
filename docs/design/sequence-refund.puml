@@ -1,0 +1,70 @@
+@startuml
+title Refund a failed payment
+autonumber
+
+participant AquaCo
+participant "Biller Integration" as BI
+participant "Payment Processing" as PP
+participant "Accounts and Wallet" as AW
+participant Audit
+participant Notifications
+participant Customer
+
+note over PP
+Payment state before refusal: SentToBiller
+end note
+
+AquaCo -> BI: Refuse payment(errorCode)
+BI -> PP: Forward refusal(errorCode, failureReason)
+note right of BI
+The adapter translates AquaCo's error code
+into a customer-readable failureReason.
+end note
+
+PP -> PP: Mark payment Failed with failureReason
+note over PP
+Payment state: Failed
+end note
+
+note over PP
+A payment in Unknown is never refunded automatically.
+Enter this flow only after it is resolved to Failed by
+a later refusal or reconciliation finding no payment.
+end note
+
+note over AW,Audit
+The Hold and its HOLD ledger entries already exist.
+Each prior HOLD entry has an audit record with who, when, and why.
+end note
+
+PP -> AW: Release existing Hold(holdId, failureReason)
+AW -> AW: Create RELEASE ledger entries\n(held balance down, available balance up)
+AW -> Audit: Record an audit for each RELEASE entry\n(who=Accounts and Wallet, when=timestamp,\nwhy=release after AquaCo refusal)
+Audit --> AW: Audit records saved
+AW -> AW: Set Hold status to RELEASED
+note over AW
+Hold status: RELEASED
+end note
+AW --> PP: Hold released
+
+PP -> PP: Mark payment Refunded
+note over PP
+Payment state: Refunded
+end note
+
+PP -> Notifications: PAYMENT_FAILED(paymentId, failureReason)
+
+alt SMS provider is available
+    Notifications -> Customer: SMS: Your AquaCo payment failed because {failureReason}.
+else SMS provider is down
+    Notifications -> Notifications: Initial SMS attempt fails
+    loop 3 retries
+        Notifications -> Notifications: Retry SMS attempt fails
+    end
+    Notifications -> Notifications: Set notification status to UNDELIVERED
+    note over PP
+    Payment state remains Refunded.
+    Notification failure does not reverse the refund.
+    end note
+end
+@enduml
