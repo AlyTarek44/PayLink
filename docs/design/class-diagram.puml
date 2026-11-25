@@ -1,0 +1,412 @@
+@startuml
+left to right direction
+hide empty members
+skinparam classAttributeIconSize 0
+skinparam nodesep 25
+skinparam ranksep 60
+
+package "Accounts and Wallet" {
+  abstract class Account {
+    name : String
+    phone : String
+    status : AccountStatus
+    blockedUntil : DateTime [0..1]
+    block(until : DateTime [0..1])
+    unblock()
+  }
+  class Customer {
+    verificationLevel : VerificationLevel
+    upgradeToVerified()
+  }
+  class Agent {
+    shopName : String
+  }
+  class PayLinkAccount
+  class StaffUser {
+    name : String
+    role : StaffRole
+  }
+  class Wallet {
+    availableBalance() : BigDecimal
+    heldBalance() : BigDecimal
+    credit(amount : BigDecimal, type : LedgerEntryType)
+    hold(amount : BigDecimal) : Hold
+    capture(hold : Hold)
+    release(hold : Hold)
+  }
+  class LedgerEntry {
+    amount : BigDecimal
+    type : LedgerEntryType
+    balanceType : BalanceType
+    reference : String
+    createdAt : DateTime
+  }
+  class Hold {
+    amount : BigDecimal
+    status : HoldStatus
+  }
+  class TopUp {
+    amount : BigDecimal
+    method : TopUpMethod
+    createdAt : DateTime
+  }
+  class RefundRequest {
+    reason : String
+    status : RefundStatus
+    requestedAt : DateTime
+    approve(by : StaffUser)
+    decline(by : StaffUser)
+  }
+  enum VerificationLevel {
+    BASIC
+    VERIFIED
+  }
+  enum AccountStatus {
+    ACTIVE
+    BLOCKED
+  }
+  enum StaffRole {
+    ADMIN
+    SUPPORT
+  }
+  enum LedgerEntryType {
+    TOP_UP
+    HOLD
+    CHARGE
+    RELEASE
+    FEE_INCOME
+    COMMISSION
+    REFUND
+  }
+  enum BalanceType {
+    AVAILABLE
+    HELD
+  }
+  enum HoldStatus {
+    ACTIVE
+    CAPTURED
+    RELEASED
+  }
+  enum TopUpMethod {
+    SIMULATED_CARD
+    AGENT_CASH
+  }
+  enum RefundStatus {
+    REQUESTED
+    APPROVED
+    DECLINED
+  }
+}
+
+package "Biller Catalog" {
+  class Biller {
+    code : String
+    name : String
+    status : CatalogStatus
+    disable()
+  }
+  class BillerService {
+    name : String
+    category : ServiceCategory
+    minAmount : BigDecimal
+    maxAmount : BigDecimal
+    status : CatalogStatus
+    disable()
+  }
+  class InputField {
+    name : String
+    type : FieldType
+    required : boolean
+  }
+  enum CatalogStatus {
+    ACTIVE
+    DISABLED
+  }
+  enum ServiceCategory {
+    ELECTRICITY
+    WATER
+    MOBILE_TOP_UP
+    INTERNET
+  }
+  enum FieldType {
+    METER_NUMBER
+    PHONE_NUMBER
+    CUSTOMER_NUMBER
+  }
+}
+
+package "Payment Processing" {
+  class Payment {
+    reference : String
+    amount : BigDecimal
+    fee : BigDecimal
+    state : PaymentState
+    rejectionReason : RejectionReason [0..1]
+    failureReason : String [0..1]
+    createdAt : DateTime
+    total() : BigDecimal
+    holdFunds()
+    reject(reason : RejectionReason)
+    markSentToBiller()
+    complete()
+    fail(reason : String)
+    markUnknown()
+    markRefunded()
+  }
+  class PaymentStateChange {
+    fromState : PaymentState [0..1]
+    toState : PaymentState
+    reason : String
+    changedAt : DateTime
+  }
+  class IdempotencyRecord {
+    key : String
+    requestHash : String
+    createdAt : DateTime
+  }
+  class BillInquiry {
+    inputValues : Map<String, String>
+    amountDue : BigDecimal
+    fee : BigDecimal
+    total : BigDecimal
+    inquiredAt : DateTime
+  }
+  enum PaymentState {
+    Initiated
+    FundsHeld
+    SentToBiller
+    Completed
+    Rejected
+    Failed
+    Unknown
+    Refunded
+  }
+}
+
+package "Biller Integration" {
+  interface BillerAdapter {
+    inquire(inquiry : BillInquiry) : BigDecimal
+    pay(request : BillerRequest) : BillerResult
+    queryStatus(reference : String) : BillerResult
+  }
+  class BillerRequest {
+    reference : String
+    sentAt : DateTime
+    result : BillerResult [0..1]
+    errorCode : String [0..1]
+  }
+  class RetryAttempt {
+    attemptNumber : int
+    scheduledAt : DateTime
+    result : BillerResult [0..1]
+  }
+  class BillerCallback {
+    result : BillerResult
+    receivedAt : DateTime
+    duplicate : boolean
+  }
+  enum BillerResult {
+    CONFIRMED
+    REFUSED
+    ACCEPTED
+    NO_ANSWER
+  }
+}
+
+package "Fees and Commissions" {
+  abstract class FeeRule {
+    category : ServiceCategory
+    calculate(amount : BigDecimal) : BigDecimal
+  }
+  class FixedFeeRule {
+    fee : BigDecimal
+  }
+  class PercentageFeeRule {
+    rate : BigDecimal
+    minimumFee : BigDecimal
+  }
+  class TieredFeeRule
+  class FeeTier {
+    upToAmount : BigDecimal [0..1]
+    fee : BigDecimal
+  }
+  class Promotion {
+    startDate : Date
+    endDate : Date
+    isActive(on : Date) : boolean
+  }
+  class CommissionRule {
+    rate : BigDecimal
+    calculate(fee : BigDecimal) : BigDecimal
+  }
+  class Commission {
+    amount : BigDecimal
+    creditedAt : DateTime
+  }
+}
+
+package "Notifications" {
+  class Notification {
+    channel : NotificationChannel
+    message : String
+    status : NotificationStatus
+    retryCount : int
+    send()
+    recordFailure()
+  }
+  class MessageTemplate {
+    event : NotificationEvent
+    channel : NotificationChannel
+    body : String
+    render(payment : Payment) : String
+  }
+  enum NotificationChannel {
+    SMS
+    EMAIL
+    PUSH
+  }
+  enum NotificationStatus {
+    PENDING
+    SENT
+    UNDELIVERED
+  }
+  enum NotificationEvent {
+    PAYMENT_PROCESSING
+    PAYMENT_COMPLETED
+    PAYMENT_FAILED
+  }
+}
+
+package "Fraud Checks" {
+  interface FraudRule {
+    check(payment : Payment) : RejectionReason [0..1]
+  }
+  class BlockedAccountRule
+  class AmountLimitRule
+  class DailyLimitRule
+  class VelocityRule {
+    maxPayments : int
+    windowSeconds : int
+    blockMinutes : int
+  }
+  class LimitPolicy {
+    level : VerificationLevel
+    dailyLimit : BigDecimal
+    minPayment : BigDecimal
+    maxPayment : BigDecimal
+  }
+  enum RejectionReason {
+    ACCOUNT_BLOCKED
+    BELOW_MINIMUM
+    ABOVE_MAXIMUM
+    DAILY_LIMIT_EXCEEDED
+    VELOCITY_EXCEEDED
+    INSUFFICIENT_FUNDS
+  }
+}
+
+package "Reconciliation" {
+  class SettlementFile {
+    businessDate : Date
+    receivedAt : DateTime
+  }
+  class SettlementRecord {
+    reference : String
+    amount : BigDecimal
+  }
+  class ReconciliationReport {
+    generatedAt : DateTime
+  }
+  class Difference {
+    type : DifferenceType
+    reviewed : boolean
+    markReviewed(by : StaffUser)
+  }
+  enum DifferenceType {
+    FAILED_BUT_IN_FILE
+    COMPLETED_BUT_MISSING
+    NOT_FOUND_IN_PAYLINK
+    AMOUNT_MISMATCH
+  }
+}
+
+package "Audit" {
+  class AuditRecord {
+    who : String
+    when : DateTime
+    why : String
+    action : String
+    targetReference : String
+  }
+}
+
+' Accounts and Wallet
+StaffUser ..> StaffRole
+Account <|-- Customer
+Account <|-- Agent
+Account <|-- PayLinkAccount
+Account "1" *-- "1" Wallet
+Wallet "1" *-- "0..*" LedgerEntry
+Wallet "1" *-- "0..*" Hold
+Wallet "1" <-- "0..*" TopUp
+TopUp "0..*" --> "0..1" Agent : cash taken by
+RefundRequest "0..*" --> "1" Customer : requested by
+RefundRequest "0..*" --> "1" Payment : refunds\n{at most one REQUESTED\nor APPROVED at a time}
+RefundRequest "0..*" --> "0..1" StaffUser : reviewed by
+
+' Biller Catalog
+Biller "1" *-- "1..*" BillerService
+BillerService "1" *-- "1..*" InputField
+
+' Payment Processing
+Payment "0..*" --> "1" Customer : paid for
+Payment "0..*" --> "0..1" Agent : made at
+Payment "0..*" --> "1" BillerService
+Payment "1" *-- "1..*" PaymentStateChange
+IdempotencyRecord "1" --> "1" Payment : returns
+Payment "0..1" --> "0..1" BillInquiry : based on
+BillInquiry "0..*" --> "1" BillerService
+BillInquiry "0..*" --> "1" Customer : requested by
+Payment "1" --> "0..1" Hold : reserves
+
+' Biller Integration
+BillerAdapter "1" --> "1" Biller : serves
+Payment "1" <-- "0..1" BillerRequest : sent for
+BillerRequest "1" *-- "0..3" RetryAttempt
+BillerRequest "1" <-- "0..*" BillerCallback
+
+' Fees and Commissions
+FeeRule <|-- FixedFeeRule
+FeeRule <|-- PercentageFeeRule
+FeeRule <|-- TieredFeeRule
+TieredFeeRule "1" *-- "2..*" FeeTier
+Promotion "0..*" --> "1" Biller
+Commission "0..1" --> "1" Payment : earned on
+Commission "0..*" --> "1" Agent : paid to
+Commission "0..*" --> "1" CommissionRule
+
+' Notifications
+Notification "0..*" --> "1" Account : recipient
+Notification "0..*" --> "1" Payment : about
+Notification "0..*" --> "1" MessageTemplate
+
+' Fraud Checks
+FraudRule ..> RejectionReason
+FraudRule <|.. BlockedAccountRule
+FraudRule <|.. AmountLimitRule
+FraudRule <|.. DailyLimitRule
+FraudRule <|.. VelocityRule
+AmountLimitRule "1" --> "2" LimitPolicy
+DailyLimitRule "1" --> "2" LimitPolicy
+
+' Reconciliation
+SettlementFile "0..*" --> "1" Biller
+SettlementFile "1" *-- "0..*" SettlementRecord
+ReconciliationReport "0..1" --> "1" SettlementFile
+ReconciliationReport "1" *-- "0..*" Difference
+Difference "0..*" --> "0..1" Payment
+Difference "0..*" --> "0..1" SettlementRecord
+Payment ..> AuditRecord : logged in
+LedgerEntry "0..1" -[norank]-> "1" AuditRecord : audited by
+AuditRecord "0..*" <-- "0..1" StaffUser : creates by managing billers,\nediting fees and limits,\nblocking accounts
+@enduml

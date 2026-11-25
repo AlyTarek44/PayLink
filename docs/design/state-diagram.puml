@@ -1,0 +1,35 @@
+@startuml
+hide empty description
+
+[*] --> Initiated
+
+Initiated --> FundsHeld : Fraud checks pass and\nwallet has enough funds
+Initiated --> Rejected : Fraud check fails or\nfunds are insufficient
+FundsHeld --> SentToBiller : Request sent to biller
+SentToBiller --> Completed : Biller confirms
+SentToBiller --> Failed : Biller refuses
+SentToBiller --> Unknown : No answer within the timeout
+Unknown --> Completed : Biller later confirms\n(callback, retry or settlement file)
+Unknown --> Failed : Biller later refuses, or\nreconciliation finds no payment
+Failed --> Refunded : Hold released to the wallet
+
+Completed --> [*]
+Rejected --> [*]
+Refunded --> [*]
+
+note right of SentToBiller
+  Timeout for live billers: 10 seconds
+end note
+
+note right of Unknown
+  Re-queried up to 3 times
+  (after 1, 5 and 15 minutes),
+  then waits for reconciliation.
+  Never refunded automatically.
+end note
+
+note right of Failed
+  Money is returned only once the system
+  is sure the biller did not receive it.
+end note
+@enduml

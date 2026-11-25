@@ -1,0 +1,384 @@
+@startuml
+left to right direction
+hide circle
+hide empty members
+skinparam linetype polyline
+skinparam nodesep 30
+skinparam ranksep 70
+
+entity account {
+  * id : BIGINT <<PK>>
+  --
+  * account_type : VARCHAR(30) NOT NULL
+  * name : VARCHAR(255) NOT NULL
+  phone : VARCHAR(20) NULL <<UQ>>
+  * status : VARCHAR(30) NOT NULL
+  blocked_until : TIMESTAMPTZ NULL
+  verification_level : VARCHAR(30) NULL
+  shop_name : VARCHAR(255) NULL
+}
+note bottom of account
+  Single table for Account, Customer,
+  Agent and PayLinkAccount
+  (discriminator: account_type)
+end note
+
+entity staff_user {
+  * id : BIGINT <<PK>>
+  --
+  * name : VARCHAR(255) NOT NULL
+  * role : VARCHAR(30) NOT NULL
+}
+
+entity wallet {
+  * id : BIGINT <<PK>>
+  --
+  * account_id : BIGINT NOT NULL <<FK>> <<UQ>>
+}
+note bottom of wallet
+  No balance columns: balances are
+  sums of ledger_entry rows
+end note
+
+entity ledger_entry {
+  * id : BIGINT <<PK>>
+  --
+  * wallet_id : BIGINT NOT NULL <<FK>>
+  * audit_record_id : BIGINT NOT NULL <<FK>> <<UQ>>
+  * amount : DECIMAL(19,2) NOT NULL
+  * entry_type : VARCHAR(30) NOT NULL
+  * balance_type : VARCHAR(30) NOT NULL
+  * reference : VARCHAR(255) NOT NULL
+  * created_at : TIMESTAMPTZ NOT NULL
+}
+
+entity hold {
+  * id : BIGINT <<PK>>
+  --
+  * wallet_id : BIGINT NOT NULL <<FK>>
+  * payment_id : BIGINT NOT NULL <<FK>> <<UQ>>
+  * amount : DECIMAL(19,2) NOT NULL
+  * status : VARCHAR(30) NOT NULL
+}
+
+entity top_up {
+  * id : BIGINT <<PK>>
+  --
+  * wallet_id : BIGINT NOT NULL <<FK>>
+  agent_id : BIGINT NULL <<FK>>
+  * amount : DECIMAL(19,2) NOT NULL
+  * method : VARCHAR(30) NOT NULL
+  * created_at : TIMESTAMPTZ NOT NULL
+}
+
+entity refund_request {
+  * id : BIGINT <<PK>>
+  --
+  * payment_id : BIGINT NOT NULL <<FK>>
+  * customer_id : BIGINT NOT NULL <<FK>>
+  reviewed_by : BIGINT NULL <<FK>>
+  * reason : VARCHAR(255) NOT NULL
+  * status : VARCHAR(30) NOT NULL
+  * requested_at : TIMESTAMPTZ NOT NULL
+}
+note bottom of refund_request
+  Partial unique index on payment_id
+  where status IN (REQUESTED, APPROVED)
+end note
+
+entity biller {
+  * id : BIGINT <<PK>>
+  --
+  * code : VARCHAR(30) NOT NULL <<UQ>>
+  * name : VARCHAR(255) NOT NULL
+  * status : VARCHAR(30) NOT NULL
+}
+
+entity biller_service {
+  * id : BIGINT <<PK>>
+  --
+  * biller_id : BIGINT NOT NULL <<FK>>
+  * name : VARCHAR(255) NOT NULL
+  * category : VARCHAR(30) NOT NULL
+  * min_amount : DECIMAL(19,2) NOT NULL
+  * max_amount : DECIMAL(19,2) NOT NULL
+  * status : VARCHAR(30) NOT NULL
+}
+note bottom of biller_service
+  UNIQUE (biller_id, name)
+end note
+
+entity input_field {
+  * id : BIGINT <<PK>>
+  --
+  * service_id : BIGINT NOT NULL <<FK>>
+  * name : VARCHAR(255) NOT NULL
+  * field_type : VARCHAR(30) NOT NULL
+  * required : BOOLEAN NOT NULL
+}
+note bottom of input_field
+  UNIQUE (service_id, name)
+end note
+
+entity bill_inquiry {
+  * id : BIGINT <<PK>>
+  --
+  * customer_id : BIGINT NOT NULL <<FK>>
+  * service_id : BIGINT NOT NULL <<FK>>
+  * input_values : JSONB NOT NULL
+  * amount_due : DECIMAL(19,2) NOT NULL
+  * fee : DECIMAL(19,2) NOT NULL
+  * total : DECIMAL(19,2) NOT NULL
+  * inquired_at : TIMESTAMPTZ NOT NULL
+}
+
+entity payment {
+  * id : BIGINT <<PK>>
+  --
+  * reference : VARCHAR(64) NOT NULL <<UQ>>
+  * customer_id : BIGINT NOT NULL <<FK>>
+  agent_id : BIGINT NULL <<FK>>
+  * service_id : BIGINT NOT NULL <<FK>>
+  inquiry_id : BIGINT NULL <<FK>> <<UQ>>
+  * amount : DECIMAL(19,2) NOT NULL
+  * fee : DECIMAL(19,2) NOT NULL
+  * state : VARCHAR(30) NOT NULL
+  rejection_reason : VARCHAR(30) NULL
+  failure_reason : VARCHAR(255) NULL
+  * created_at : TIMESTAMPTZ NOT NULL
+}
+
+entity payment_state_change {
+  * id : BIGINT <<PK>>
+  --
+  * payment_id : BIGINT NOT NULL <<FK>>
+  from_state : VARCHAR(30) NULL
+  * to_state : VARCHAR(30) NOT NULL
+  * reason : VARCHAR(255) NOT NULL
+  * changed_at : TIMESTAMPTZ NOT NULL
+}
+
+entity idempotency_record {
+  * id : BIGINT <<PK>>
+  --
+  * payment_id : BIGINT NOT NULL <<FK>> <<UQ>>
+  * idempotency_key : VARCHAR(64) NOT NULL <<UQ>>
+  * request_hash : CHAR(64) NOT NULL
+  * created_at : TIMESTAMPTZ NOT NULL
+}
+
+entity biller_request {
+  * id : BIGINT <<PK>>
+  --
+  * payment_id : BIGINT NOT NULL <<FK>> <<UQ>>
+  * reference : VARCHAR(64) NOT NULL <<UQ>>
+  * sent_at : TIMESTAMPTZ NOT NULL
+  result : VARCHAR(30) NULL
+  error_code : VARCHAR(30) NULL
+}
+
+entity retry_attempt {
+  * id : BIGINT <<PK>>
+  --
+  * biller_request_id : BIGINT NOT NULL <<FK>>
+  * attempt_number : SMALLINT NOT NULL
+  * scheduled_at : TIMESTAMPTZ NOT NULL
+  result : VARCHAR(30) NULL
+}
+note bottom of retry_attempt
+  UNIQUE (biller_request_id, attempt_number)
+  CHECK attempt_number BETWEEN 1 AND 3
+end note
+
+entity biller_callback {
+  * id : BIGINT <<PK>>
+  --
+  * biller_request_id : BIGINT NOT NULL <<FK>>
+  * result : VARCHAR(30) NOT NULL
+  * received_at : TIMESTAMPTZ NOT NULL
+  * is_duplicate : BOOLEAN NOT NULL
+}
+note bottom of biller_callback
+  Partial unique index on biller_request_id
+  where is_duplicate = false
+end note
+
+entity fee_rule {
+  * id : BIGINT <<PK>>
+  --
+  * rule_type : VARCHAR(30) NOT NULL
+  * category : VARCHAR(30) NOT NULL <<UQ>>
+  fixed_fee : DECIMAL(19,2) NULL
+  rate : DECIMAL(7,4) NULL
+  minimum_fee : DECIMAL(19,2) NULL
+}
+note bottom of fee_rule
+  Single table for FeeRule and its
+  subclasses (discriminator: rule_type)
+end note
+
+entity fee_tier {
+  * id : BIGINT <<PK>>
+  --
+  * fee_rule_id : BIGINT NOT NULL <<FK>>
+  up_to_amount : DECIMAL(19,2) NULL
+  * fee : DECIMAL(19,2) NOT NULL
+}
+
+entity promotion {
+  * id : BIGINT <<PK>>
+  --
+  * biller_id : BIGINT NOT NULL <<FK>>
+  * start_date : DATE NOT NULL
+  * end_date : DATE NOT NULL
+}
+
+entity commission_rule {
+  * id : BIGINT <<PK>>
+  --
+  * rate : DECIMAL(7,4) NOT NULL
+}
+
+entity commission {
+  * id : BIGINT <<PK>>
+  --
+  * payment_id : BIGINT NOT NULL <<FK>> <<UQ>>
+  * agent_id : BIGINT NOT NULL <<FK>>
+  * commission_rule_id : BIGINT NOT NULL <<FK>>
+  * amount : DECIMAL(19,2) NOT NULL
+  * credited_at : TIMESTAMPTZ NOT NULL
+}
+
+entity message_template {
+  * id : BIGINT <<PK>>
+  --
+  * event : VARCHAR(30) NOT NULL
+  * channel : VARCHAR(30) NOT NULL
+  * body : TEXT NOT NULL
+}
+note bottom of message_template
+  UNIQUE (event, channel)
+end note
+
+entity notification {
+  * id : BIGINT <<PK>>
+  --
+  * account_id : BIGINT NOT NULL <<FK>>
+  * payment_id : BIGINT NOT NULL <<FK>>
+  * template_id : BIGINT NOT NULL <<FK>>
+  * channel : VARCHAR(30) NOT NULL
+  * message : TEXT NOT NULL
+  * status : VARCHAR(30) NOT NULL
+  * retry_count : SMALLINT NOT NULL
+}
+
+entity limit_policy {
+  * id : BIGINT <<PK>>
+  --
+  * verification_level : VARCHAR(30) NOT NULL <<UQ>>
+  * daily_limit : DECIMAL(19,2) NOT NULL
+  * min_payment : DECIMAL(19,2) NOT NULL
+  * max_payment : DECIMAL(19,2) NOT NULL
+}
+
+entity velocity_policy {
+  * id : BIGINT <<PK>>
+  --
+  * max_payments : INTEGER NOT NULL
+  * window_seconds : INTEGER NOT NULL
+  * block_minutes : INTEGER NOT NULL
+}
+
+entity settlement_file {
+  * id : BIGINT <<PK>>
+  --
+  * biller_id : BIGINT NOT NULL <<FK>>
+  * business_date : DATE NOT NULL
+  * received_at : TIMESTAMPTZ NOT NULL
+}
+note bottom of settlement_file
+  UNIQUE (biller_id, business_date)
+end note
+
+entity settlement_record {
+  * id : BIGINT <<PK>>
+  --
+  * settlement_file_id : BIGINT NOT NULL <<FK>>
+  * reference : VARCHAR(64) NOT NULL
+  * amount : DECIMAL(19,2) NOT NULL
+}
+note bottom of settlement_record
+  UNIQUE (settlement_file_id, reference)
+end note
+
+entity reconciliation_report {
+  * id : BIGINT <<PK>>
+  --
+  * settlement_file_id : BIGINT NOT NULL <<FK>> <<UQ>>
+  * generated_at : TIMESTAMPTZ NOT NULL
+}
+
+entity reconciliation_difference {
+  * id : BIGINT <<PK>>
+  --
+  * report_id : BIGINT NOT NULL <<FK>>
+  payment_id : BIGINT NULL <<FK>>
+  settlement_record_id : BIGINT NULL <<FK>>
+  * difference_type : VARCHAR(30) NOT NULL
+  * reviewed : BOOLEAN NOT NULL
+}
+note bottom of reconciliation_difference
+  CHECK payment_id or
+  settlement_record_id is not null
+end note
+
+entity audit_record {
+  * id : BIGINT <<PK>>
+  --
+  staff_user_id : BIGINT NULL <<FK>>
+  * who : VARCHAR(255) NOT NULL
+  * occurred_at : TIMESTAMPTZ NOT NULL
+  * why : VARCHAR(255) NOT NULL
+  * action : VARCHAR(255) NOT NULL
+  * target_reference : VARCHAR(255) NOT NULL
+}
+
+account ||--o| wallet : account_id
+wallet ||--o{ ledger_entry : wallet_id
+audit_record ||--o| ledger_entry : audit_record_id
+wallet ||--o{ hold : wallet_id
+payment ||--o| hold : payment_id
+wallet ||--o{ top_up : wallet_id
+account |o--o{ top_up : agent_id
+payment ||--o{ refund_request : payment_id
+account ||--o{ refund_request : customer_id
+staff_user |o--o{ refund_request : reviewed_by
+biller ||--o{ biller_service : biller_id
+biller_service ||--o{ input_field : service_id
+account ||--o{ bill_inquiry : customer_id
+biller_service ||--o{ bill_inquiry : service_id
+account ||--o{ payment : customer_id
+account |o--o{ payment : agent_id
+biller_service ||--o{ payment : service_id
+bill_inquiry |o--o| payment : inquiry_id
+payment ||--o{ payment_state_change : payment_id
+payment ||--o| idempotency_record : payment_id
+payment ||--o| biller_request : payment_id
+biller_request ||--o{ retry_attempt : biller_request_id
+biller_request ||--o{ biller_callback : biller_request_id
+fee_rule ||--o{ fee_tier : fee_rule_id
+biller ||--o{ promotion : biller_id
+payment ||--o| commission : payment_id
+account ||--o{ commission : agent_id
+commission_rule ||--o{ commission : commission_rule_id
+account ||--o{ notification : account_id
+payment ||--o{ notification : payment_id
+message_template ||--o{ notification : template_id
+biller ||--o{ settlement_file : biller_id
+settlement_file ||--o{ settlement_record : settlement_file_id
+settlement_file ||--o| reconciliation_report : settlement_file_id
+reconciliation_report ||--o{ reconciliation_difference : report_id
+payment |o--o{ reconciliation_difference : payment_id
+settlement_record |o--o{ reconciliation_difference : settlement_record_id
+staff_user |o--o{ audit_record : staff_user_id
+@enduml
