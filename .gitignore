@@ -11,7 +11,22 @@
 *.iml
 .DS_Store
 
-test/
 .env
 
 .obsidian/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Test, coverage & lint caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Docker overrides
+docker-compose.override.yml
