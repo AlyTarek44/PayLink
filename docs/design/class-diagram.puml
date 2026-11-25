@@ -192,7 +192,7 @@ package "Biller Integration" {
   class BillerRequest {
     reference : String
     sentAt : DateTime
-    result : BillerResult
+    result : BillerResult [0..1]
     errorCode : String [0..1]
   }
   class RetryAttempt {
@@ -366,6 +366,7 @@ Payment "1" *-- "1..*" PaymentStateChange
 IdempotencyRecord "1" --> "1" Payment : returns
 Payment "0..1" --> "0..1" BillInquiry : based on
 BillInquiry "0..*" --> "1" BillerService
+BillInquiry "0..*" --> "1" Customer : requested by
 Payment "1" --> "0..1" Hold : reserves
 
 ' Biller Integration
