@@ -1,7 +1,7 @@
 # PayLink Biller Integration Contract (`docs/contracts/billers.md`)
 
 > **Document Owner:** Abdelrahman (Biller Integration)  
-> **Consumers:** Aly (Payment Engine & Fraud), Mohamed (Catalog, Notifications, Reconciliation & DevOps), Person A (Money Core & Hard Case 8)  
+> **Consumers:** Aly (Payment Engine & Fraud), Mohamed (Catalog, Notifications, Reconciliation & DevOps), Omar (Money Core & Hard Case 8)  
 > **Status:** Phase 2 Contract Freeze (v1.1)
 
 ---
