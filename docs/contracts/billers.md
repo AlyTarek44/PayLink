@@ -2,19 +2,19 @@
 
 > **Document Owner:** Abdelrahman (Biller Integration)  
 > **Consumers:** Aly (Payment Engine & Fraud), Mohamed (Catalog, Notifications, Reconciliation & DevOps), Omar (Money Core & Hard Case 8)  
-> **Status:** Phase 2 Contract Freeze (v1.1)
+> **Status:** Phase 2 Contract Freeze (v1.2)
 
 ---
 
 ## 1. Purpose and Scope
 
-This document defines the integration contracts between PayLink's Biller Integration module (`app/modules/billers/`), the external utility billers, and PayLink's internal `mock-billers` service (`mock_billers/`). Its purpose is to establish stable wire formats, normalized domain outcomes, timeout and re-query safety rules, callback validation rules, mock failure switches, and settlement file schemas so Persons A, B, C, and D can implement and test their modules independently.
+This document defines the integration contracts between PayLink's Biller Integration module (`app/modules/billers/`), the external utility billers, and PayLink's internal `mock-billers` service (`mock_billers/`). It specifies wire formats, normalized domain response objects, timeout and re-query safety rules, callback validation, worker hand-offs, mock failure switches, and settlement CSV schemas so Persons A, B, C, and D can implement and test their modules independently.
 
 ### Official Requirements vs. Proposed Conventions
 
 Every requirement in this specification is tagged to distinguish fixed course rules from team-defined API details:
 
-* **`[Official]`**: Mandated directly by the *PayLink Year Work Project Brief* or Phase 1 design artifacts (`docs/design/er-diagram.puml`, `docs/design/class-diagram.puml`, `docs/design/state-diagram.puml`). Cannot be altered without team and TA alignment.
+* **`[Official]`**: Mandated directly by the *PayLink Year Work Project Brief* or Phase 1 design artifacts (`docs/requirements.md`, `docs/design/er-diagram.puml`, `docs/design/class-diagram.puml`, `docs/design/state-diagram.puml`, `docs/design/sequence-refund.puml`). Cannot be altered without team and TA alignment.
 * **`[Proposed]`**: Team-defined HTTP paths, JSON/XML field names, status/error codes, mock control headers, and CSV columns invented to satisfy the official behaviors.
 
 ### Supported Billers Overview
@@ -23,51 +23,79 @@ Every requirement in this specification is tagged to distinguish fixed course ru
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `ELECTROCO` | ElectroCo | `ELECTRICITY` | REST / JSON over HTTP | Synchronous | `< 1s` | Yes (`meter_number`) | Yes (`GET`) |
 | `AQUACO` | AquaCo | `WATER` | SOAP-style XML over HTTP | Synchronous | `2s - 4s` | Yes (`customer_number`) | Yes (`SOAP`) |
-| `TOPUPNET` | TopUpNet | `MOBILE_TOP_UP` | REST / JSON over HTTP | Asynchronous (`202` + Callback) | Immediate ACK + delayed webhook | Optional subscriber check (`phone_number`) | Yes (`GET`) |
+| `TOPUPNET` | TopUpNet | `MOBILE_TOP_UP` | REST / JSON over HTTP | Asynchronous (`202` + Callback) | Immediate ACK + delayed webhook | Subscriber check (`phone_number`) | Yes (`GET`) |
 | `NETCO` | NetCo | `INTERNET` | CSV Batch Files | Offline Daily Batch | Next-morning result file | **No** (Unsupported) | **No** (Batch result CSV only) |
 
 ---
 
 ## 2. Common Integration Conventions and Payment Reference
 
-### 2.1 Architecture and `BillerAdapter` Interface `[Official + Proposed]`
+### 2.1 `BillerAdapter` Interface and `BillerResponse` DTO `[Official + Proposed]`
 
-All biller-specific protocols, field mappings, unit conversions, and signing logic are encapsulated behind the `BillerAdapter` interface and instantiated via `BillerFactory` (`app/modules/billers/factory.py`). Shared payment orchestration (`PaymentService`) never branches on biller codes or protocol types.
+All biller-specific protocols, field mappings, unit conversions, and signing logic are encapsulated behind `BillerAdapter` and instantiated via `BillerFactory` (`app/modules/billers/factory.py`). Shared payment orchestration (`PaymentService`) never branches on biller codes or protocol types.
+
+* **Normalized Adapter Return Object (`BillerResponse`) `[Proposed]`:**
+  Because a bare `BillerResult` enum cannot carry provider transaction IDs or customer-readable refusal reasons required by `Payment` and failure SMS notifications (`docs/design/sequence-refund.puml`), `pay()` and `query_status()` return a `BillerResponse` dataclass:
+  * `result: BillerResult` — One of `CONFIRMED`, `REFUSED`, `ACCEPTED`, `NO_ANSWER` (`docs/design/class-diagram.puml`).
+  * `biller_txn_id: str | None = None` — Provider's internal receipt/transaction ID when available.
+  * `error_code: str | None = None` — Provider error code persisted on `biller_request.error_code` (e.g., `"AQ_ERR_OVERPAY"`, `"BILL_ALREADY_PAID"`).
+  * `failure_reason: str | None = None` — Normalized, customer-readable explanation forwarded to `Payment.failure_reason` and the `PAYMENT_FAILED` SMS notification (Hard Case 3).
 
 * **`BillerAdapter` Interface Methods:**
-  * `inquire(inquiry: BillInquiry) -> Decimal`: Queries the biller for the amount due in EGP. Raises `InquiryNotSupportedError` for batch-only billers (`NETCO`) or `BillerInquiryError` if the account or meter is invalid.
-  * `pay(request: BillerRequest) -> BillerResult`: Submits a payment request to the biller (or queues it for daily batch export in `NETCO`) and returns a normalized `BillerResult`.
-  * `query_status(reference: str) -> BillerResult`: Re-queries a live or asynchronous biller for the current outcome of an `Unknown` payment. For `NETCO`, calling `query_status()` raises `StatusQueryNotSupportedError` because NetCo resolves statuses exclusively via its next-morning batch result file (see Section 6.4).
+  * `inquire(inquiry: BillInquiry) -> Decimal`:
+    * For bill-presentment billers (`ELECTROCO`, `AQUACO`), queries the biller for the open bill balance in EGP and returns it as `Decimal`.
+    * For customer-chosen-amount live billers (`TOPUPNET`), validates the subscriber identifier (`phone_number`) against the biller and returns `inquiry.amount_due` (the customer's requested top-up amount, validated against `biller_service.min_amount` and `max_amount`) so `FeeService` can calculate the `1.5%` fee without reading `input_values`.
+    * For batch-only billers (`NETCO`), raises `InquiryNotSupportedError` (per Phase 1 Decision #3: NetCo has no live inquiry; the customer enters the amount directly on the payment request).
+  * `pay(request: BillerRequest) -> BillerResponse`: Submits a payment request to the biller (or queues it for daily batch export in `NETCO`) and returns a normalized `BillerResponse`.
+  * `query_status(reference: str) -> BillerResponse`: Re-queries a live or asynchronous biller for the outcome of an `Unknown` payment. For `NETCO`, calling `query_status()` raises `StatusQueryNotSupportedError` (see Section 6.4).
+
 * **`BillerFactory` Configuration:**
   * Maps `biller.code` (and version flags such as `ELECTROCO_API_VERSION`) from environment/application configuration to a concrete adapter class, injecting `BILLER_TIMEOUT_SECONDS` and service base URLs.
   * Adding a new biller (Hard Case 8) requires only adding a new adapter class, registering it in configuration, and inserting catalog rows—zero changes to `PaymentService`, `WalletService`, `Fees`, or `Notifications`.
 
 ### 2.2 Normalized `BillerResult` Mapping `[Official]`
 
-Every adapter translates protocol-specific responses into the Phase 1 `BillerResult` enum (`docs/design/class-diagram.puml`), which Person B's `apply_biller_result()` maps to `PaymentState` transitions:
+Every `BillerResponse.result` maps deterministically to `PaymentState` transitions (`docs/design/state-diagram.puml`):
 
 | `BillerResult` | Meaning | Resulting `PaymentState` Transition | Wallet and System Action |
 | :--- | :--- | :--- | :--- |
 | `CONFIRMED` | Biller accepted and settled the payment. | `SentToBiller` or `Unknown` -> `Completed` | Capture hold (`CHARGE`), credit `FEE_INCOME` (and agent `COMMISSION`), send receipt. |
-| `REFUSED` | Biller authoritatively rejected the payment, or non-receipt is confirmed after the full retry window / reconciliation. | `SentToBiller` or `Unknown` -> `Failed` (-> `Refunded`) | Release hold (`RELEASE`) back to customer available balance, send failure SMS/push. |
+| `REFUSED` | Biller explicitly and authoritatively rejected the payment with a persisted refusal record. | `SentToBiller` or `Unknown` -> `Failed` (-> `Refunded`) | Release hold (`RELEASE`) back to customer available balance, send failure SMS/push with `failure_reason`. |
 | `ACCEPTED` | Asynchronous or batch biller accepted the request for deferred processing (`TOPUPNET` HTTP `202` or `NETCO` batch queued). | Stays in `SentToBiller` | Funds remain held; awaits callback (`TOPUPNET`) or next-morning batch result CSV (`NETCO`). |
-| `NO_ANSWER` | HTTP timeout (`> 10s`), connection error, HTTP `5xx`, in-progress status, or an inconclusive early `NOT_FOUND` during active retries. | `SentToBiller` -> `Unknown` (or remains `Unknown`) | **Never auto-refunded.** Funds stay held; scheduled for status re-query retries (live/async billers only). |
+| `NO_ANSWER` | HTTP timeout (`> 10s`), connection error, HTTP `5xx`, in-progress status, or `NOT_FOUND` during retries. | `SentToBiller` -> `Unknown` (or remains `Unknown`) | **Never auto-refunded.** Funds stay held; scheduled for status re-query retries (live/async billers) and nightly reconciliation. |
 
-### 2.3 Timeout and Re-query Schedule `[Official + Proposed]`
+### 2.3 Timeout, Retry Schedule, and Re-query Safety Rules `[Official + Proposed]`
 
-* **Live Biller Timeout:** `BILLER_TIMEOUT_SECONDS = 10` (configurable). Applies to all synchronous and initial asynchronous HTTP calls (`ELECTROCO`, `AQUACO`, `TOPUPNET`). Does **not** apply to `NETCO` batch queuing.
-* **Unknown Handling:** If a live biller does not respond within `10` seconds, the adapter catches the timeout and returns `BillerResult.NO_ANSWER`. The payment transitions to `Unknown` and funds remain in `HELD` balance.
-* **Re-query Retries:** Payments in `Unknown` for live/asynchronous billers (`ELECTROCO`, `AQUACO`, `TOPUPNET`) are re-queried via `adapter.query_status(payment_reference)` up to **3 times** at configurable intervals defaulting to **1 minute**, **5 minutes**, and **15 minutes** (`RETRY_DELAYS_SECONDS = [60, 300, 900]`), recorded in `retry_attempt`. If still `NO_ANSWER` after 3 attempts, the payment waits in `Unknown` for nightly reconciliation.
+1. **Live Biller HTTP Timeout (`10s`):**
+   * `BILLER_TIMEOUT_SECONDS = 10` (configurable). Applies to all synchronous and initial asynchronous HTTP calls (`ELECTROCO`, `AQUACO`, `TOPUPNET`). Does **not** apply to `NETCO` batch queuing.
+   * If a live biller does not respond within `10` seconds, the adapter returns `BillerResponse(result=BillerResult.NO_ANSWER, error_code="BILLER_TIMEOUT", failure_reason="Biller did not respond within 10 seconds")`. The payment transitions `SentToBiller -> Unknown` and funds remain in `HELD` balance.
 
-### 2.4 Re-query Safety Rules: Authoritative `REFUSED` vs. Transient `NOT_FOUND` `[Official + Proposed]`
+2. **TopUpNet Callback Wait Window (`5m` default):**
+   * Per Phase 1 Decision #4 (`docs/requirements.md`), after TopUpNet returns `202 Accepted` (`BillerResult.ACCEPTED`), the payment remains in `SentToBiller` while waiting for the webhook callback.
+   * If no valid callback arrives within `TOPUPNET_CALLBACK_TIMEOUT_SECONDS = 300` (`5` minutes, configurable), the timeout monitor treats it as *"No answer within the timeout"* (`docs/design/state-diagram.puml`), transitioning `SentToBiller -> Unknown` and scheduling the standard 3 re-query attempts below. (A late callback arriving while in `Unknown` is still accepted and transitions `Unknown -> Completed` or `Unknown -> Failed`.)
 
-Because a payment in `Unknown` may still be queued, in transit, or subject to read-replica lag at the biller after a network timeout, releasing a hold prematurely risks paying the biller while refunding the customer. Adapters and the retry worker must follow these strict rules during `query_status()`:
+3. **Cumulative Re-query Retry Schedule (`1m`, `5m`, `15m`):**
+   * Payments in `Unknown` for live/asynchronous billers (`ELECTROCO`, `AQUACO`, `TOPUPNET`) are re-queried via `adapter.query_status(payment_reference)` up to **3 times** using configurable cumulative inter-attempt delays `RETRY_DELAYS_SECONDS = [60, 300, 900]`:
+     * **Attempt 1:** `1` minute (`60s`) after entering `Unknown` (`T + 1m`).
+     * **Attempt 2:** `5` minutes (`300s`) after Attempt 1 (`T + 6m`).
+     * **Attempt 3:** `15` minutes (`900s`) after Attempt 2 (`T + 21m`).
+   * Each attempt is recorded in `retry_attempt` (`attempt_number` `1..3`).
 
-1. **Authoritative Business Refusal (`REFUSED` at any attempt):** A biller may return an immediate terminal refusal (`BillerResult.REFUSED`) on any re-query attempt **only** when it has a persisted, finalized rejection record for `payment_reference` (for example, `BILL_ALREADY_PAID`, `AQ_ERR_OVERPAY`, or `SUBSCRIBER_BARRED`) and guarantees it will never settle that transaction.
-2. **In-Progress State (`NO_ANSWER` at any attempt):** If the biller reports the payment is still queued or processing (`status = "pending"` or `"processing"`), the adapter returns `BillerResult.NO_ANSWER`. The payment stays in `Unknown` with funds held.
-3. **Missing Record (`NOT_FOUND` / HTTP `404` / `AQ_ERR_NOT_FOUND`):**
-   * **During Retry Attempts 1 and 2 (`1m` and `5m`):** A missing record is treated as **inconclusive** because the initial request may still be traversing a slow upstream queue or experiencing eventual consistency delay. The adapter maps `NOT_FOUND` to `BillerResult.NO_ANSWER` so the payment remains safely in `Unknown` and the hold is preserved.
-   * **At Final Retry Attempt 3 (`15m`, i.e., `attempt_number = 3`, `>= 21` minutes after `sent_at`) or Nightly Reconciliation:** Once the biller's maximum ingestion and processing window has elapsed (`attempt_number = 3`) and the biller still confirms `NOT_FOUND`, the missing record is treated as authoritative non-receipt (`BillerResult.REFUSED`), transitioning `Unknown` -> `Failed` -> `Refunded` and releasing the hold.
+4. **Strict Safety Rule on `NOT_FOUND` vs. `REFUSED` (No Automatic Refund from `Unknown`):**
+   * Per Section 2.5 of the brief and Phase 1 Decision #7 (`docs/requirements.md`), **an `Unknown` payment is never refunded automatically**, and a missing record (`404` / `NOT_FOUND` / `AQ_ERR_NOT_FOUND`) on **any** of the 3 re-query attempts is **not** proof that the biller never received the payment (e.g., due to upstream queue delays or read-replica lag).
+   * **`NOT_FOUND` on Attempts 1, 2, and 3 -> `BillerResult.NO_ANSWER`:** The payment stays in `Unknown` with funds held. After Attempt 3 still returns `NO_ANSWER`, retries stop and the payment waits in `Unknown` for **nightly reconciliation** (`D10`), which resolves missing payments to `Failed -> Refunded` once confirmed absent from the biller's daily settlement file (`US-26`).
+   * **Authoritative Refusal on Attempts 1, 2, or 3 -> `BillerResult.REFUSED`:** Only when the biller returns an explicit, persisted business rejection record for `payment_reference` (such as `status = "refused"` with `BILL_ALREADY_PAID` or `AQ_ERR_OVERPAY`) does `query_status()` return `BillerResult.REFUSED`, transitioning `Unknown -> Failed -> Refunded`.
+
+### 2.4 Module Hand-off: Retry Worker and `apply_biller_result()` `[Official + Proposed]`
+
+To prevent ambiguity between Person B (Payment Engine) and Person C (Biller Integration):
+
+* **Person C (`app/modules/billers/`) owns:**
+  * `RequeryPaymentCommand` (`app/modules/billers/commands/requery_payment.py`) and the retry worker entry point (`C8`), which polls due `retry_attempt` rows (`scheduled_at <= now()` and `result IS NULL`), invokes `adapter.query_status(reference)`, updates `retry_attempt.result`, and—whenever `response.result` is `CONFIRMED` or `REFUSED`—calls Person B's `apply_biller_result()`.
+  * The TopUpNet webhook endpoint (`POST /api/v1/callbacks/topupnet`, `C6`), which validates and deduplicates callbacks in `biller_callback` and calls `apply_biller_result()` on the first valid delivery.
+* **Person B (`app/modules/payments/`) owns:**
+  * `PaymentService.apply_biller_result(payment_reference: str, response: BillerResponse) -> Payment` (defined in `docs/contracts/payments.md`).
+  * This method is **idempotent**: it locks the `payment` row (`SELECT ... FOR UPDATE`), returns immediately without side effects if `payment.state` is already terminal (`Completed`, `Failed`, or `Refunded`), and otherwise transitions `SentToBiller` / `Unknown` -> `Completed` (capturing hold, crediting fee/commission, emitting `PAYMENT_COMPLETED`) or `Failed` -> `Refunded` (releasing hold with `response.failure_reason`, emitting `PAYMENT_FAILED`).
 
 ### 2.5 Monetary Formatting `[Official]`
 
@@ -181,7 +209,7 @@ Used when the initial `POST /electroco/v1/payments` times out (`> 10s`, Hard Cas
 }
 ```
 
-* **Explicitly Refused Response (`200 OK` or `422 Unprocessable Entity` -> `BillerResult.REFUSED`):**
+* **Authoritatively Refused Response (`200 OK` or `422 Unprocessable Entity` -> `BillerResult.REFUSED`):**
 
 ```json
 {
@@ -192,7 +220,7 @@ Used when the initial `POST /electroco/v1/payments` times out (`> 10s`, Hard Cas
 }
 ```
 
-* **Not Found Response (`404 Not Found` -> `NO_ANSWER` on attempts 1–2; `REFUSED` on attempt 3):**
+* **Not Found Response (`404 Not Found` -> `BillerResult.NO_ANSWER`):**
 
 ```json
 {
@@ -205,13 +233,13 @@ Used when the initial `POST /electroco/v1/payments` times out (`> 10s`, Hard Cas
 
 ### 3.4 ElectroCo V1 Error and Status Mapping `[Proposed]`
 
-| HTTP Status | `status` / `error_code` | `BillerResult` | Notes |
+| HTTP Status | `status` / `error_code` | `BillerResult` | `failure_reason` & Handling |
 | :--- | :--- | :--- | :--- |
-| `200` | `status = "confirmed"` | `CONFIRMED` | Payment settled. |
-| `200` / `400` / `422` | `status = "refused"` (`METER_NOT_FOUND`, `BILL_ALREADY_PAID`, `INVALID_AMOUNT`) | `REFUSED` | Authoritative business refusal; safe to release hold immediately. |
-| `200` (on `GET` re-query) | `status = "processing"` | `NO_ANSWER` | Still in progress; keeps payment in `Unknown`. |
-| `404` (on `GET` re-query) | `status = "not_found"` (`PAYMENT_NOT_RECORDED`) | `NO_ANSWER` (attempts 1–2) / `REFUSED` (attempt 3) | Treated as transient on attempts 1–2 (`1m`, `5m`); only releases hold at attempt 3 (`15m`) or nightly reconciliation (see Section 2.4). |
-| `500` / `502` / `503` / Timeout (`> 10s`) | `INTERNAL_ERROR` or socket timeout | `NO_ANSWER` | Transitions to `Unknown`; retry at `1m`, `5m`, `15m`. |
+| `200` | `status = "confirmed"` | `CONFIRMED` | None; payment transitions to `Completed`. |
+| `200` / `400` / `422` | `status = "refused"` (`METER_NOT_FOUND`, `BILL_ALREADY_PAID`, `INVALID_AMOUNT`) | `REFUSED` | Propagates `message` as `failure_reason`; transitions to `Failed` -> `Refunded`. |
+| `200` (on `GET` re-query) | `status = "processing"` | `NO_ANSWER` | Still processing; stays in `Unknown`. |
+| `404` (on `GET` re-query) | `status = "not_found"` (`PAYMENT_NOT_RECORDED`) | `NO_ANSWER` | Stays in `Unknown` with funds held across all 3 retries; resolved only by nightly reconciliation (Section 2.3). |
+| `500` / `502` / `503` / Timeout (`> 10s`) | `INTERNAL_ERROR` or socket timeout | `NO_ANSWER` | Transitions to `Unknown`; retried at `1m`, `5m`, `15m`. |
 
 ---
 
@@ -320,18 +348,18 @@ Used when the initial `POST /electroco/v1/payments` times out (`> 10s`, Hard Cas
 </soap:Envelope>
 ```
 
-* **Response XML (`200 OK`):** Returns `<aq:PayWaterBillResponse>` with `<aq:ResultCode>00</aq:ResultCode>` (`CONFIRMED`), an authoritative rejection code such as `<aq:ResultCode>AQ_ERR_OVERPAY</aq:ResultCode>` (`REFUSED`), `<aq:ResultCode>AQ_ERR_PENDING</aq:ResultCode>` (`NO_ANSWER`), or `<aq:ResultCode>AQ_ERR_NOT_FOUND</aq:ResultCode>` (governed by the Section 2.4 retry-attempt rule).
+* **Response XML (`200 OK`):** Returns `<aq:PayWaterBillResponse>` with `<aq:ResultCode>00</aq:ResultCode>` (`CONFIRMED`), an authoritative rejection code such as `<aq:ResultCode>AQ_ERR_OVERPAY</aq:ResultCode>` (`REFUSED`), `<aq:ResultCode>AQ_ERR_PENDING</aq:ResultCode>` (`NO_ANSWER`), or `<aq:ResultCode>AQ_ERR_NOT_FOUND</aq:ResultCode>` (`NO_ANSWER` until nightly reconciliation).
 
 ### 4.4 AquaCo Error Code Mapping `[Proposed]`
 
-| `<aq:ResultCode>` | Meaning | `BillerResult` | Failure Reason Propagated to `Payment` / SMS |
+| `<aq:ResultCode>` | Meaning | `BillerResult` | `failure_reason` Propagated to `Payment` / SMS |
 | :--- | :--- | :--- | :--- |
 | `00` | Payment settled | `CONFIRMED` | None |
 | `AQ_ERR_OVERPAY` | Paid amount exceeds bill due `[Official]` | `REFUSED` | `"AquaCo refused payment: amount exceeds bill balance"` |
 | `AQ_ERR_ACCOUNT_NOT_FOUND` | Unknown `<aq:AccountRef>` | `REFUSED` | `"AquaCo refused payment: invalid customer account number"` |
 | `AQ_ERR_ACCOUNT_SUSPENDED` | Water meter/account disconnected | `REFUSED` | `"AquaCo refused payment: customer account is suspended"` |
 | `AQ_ERR_PENDING` | Transaction still queued in AquaCo billing core | `NO_ANSWER` | Remains in `Unknown` for next re-query attempt. |
-| `AQ_ERR_NOT_FOUND` | Payment reference not found during re-query | `NO_ANSWER` (attempts 1–2) / `REFUSED` (attempt 3) | `"AquaCo confirmed payment was not received"` (only at attempt 3 or reconciliation; see Section 2.4). |
+| `AQ_ERR_NOT_FOUND` | Payment reference not found during re-query | `NO_ANSWER` | Remains in `Unknown` with funds held until nightly reconciliation (Section 2.3). |
 | `AQ_ERR_SYS_BUSY` / HTTP `5xx` / Timeout | Transient SOAP server failure or `> 10s` timeout | `NO_ANSWER` | Transitions to `Unknown`. |
 
 ---
@@ -345,7 +373,7 @@ Used when the initial `POST /electroco/v1/payments` times out (`> 10s`, Hard Cas
 
 ### 5.1 TopUpNet – Subscriber Check / Inquiry `[Proposed]`
 
-Mobile top-ups allow customer-chosen amounts (validated against `biller_service.min_amount` and `biller_service.max_amount`). `inquire()` verifies the mobile number is active and returns `Decimal("0.00")` (or the requested top-up amount if supplied in `BillInquiry.input_values`).
+Mobile top-ups use a customer-chosen amount stored on `BillInquiry.amount_due` (validated against `biller_service.min_amount` and `max_amount`, `5.00` to `10,000.00 EGP`). `TopUpNetAdapter.inquire(inquiry)` verifies that `phone_number` is active on TopUpNet and returns `inquiry.amount_due` so `FeeService` can calculate the `1.5%` service fee (`minimum 1.00 EGP`).
 
 * **Endpoint:** `POST /topupnet/v1/inquiries`
 * **Request:**
@@ -364,6 +392,16 @@ Mobile top-ups allow customer-chosen amounts (validated against `biller_service.
   "phone_number": "01012345678",
   "operator": "TopUpNet-EG",
   "currency": "EGP"
+}
+```
+
+* **Error Response – Unregistered Phone (`404 Not Found`):**
+
+```json
+{
+  "status": "error",
+  "error_code": "INVALID_MSISDN",
+  "message": "Subscriber phone number is not registered on TopUpNet"
 }
 ```
 
@@ -464,18 +502,18 @@ Every request to `POST /api/v1/callbacks/topupnet` is validated in strict order 
 | **4. Status Validation** | `status` is not one of the terminal values `"success"` or `"failed"` (e.g., `"pending"` or an unrecognized value) | `422 Unprocessable Entity` (`INVALID_CALLBACK_STATUS`) | Not persisted | Rejected without transitioning payment state; funds remain held. |
 | **5. Amount Validation** | `amount_egp` is non-numeric, `<= 0`, or does **not** equal `payment.amount` | `422 Unprocessable Entity` (`INVALID_CALLBACK_AMOUNT` or `AMOUNT_MISMATCH`) | Not persisted | **Critical safety hold:** Payment is neither completed nor auto-refunded; remains in `SentToBiller` / `Unknown` with funds held and flagged for support/reconciliation review. |
 | **6. Duplicate Check (Hard Case 6)** | Valid payload, but a row with `is_duplicate = false` already exists for `biller_request_id` (or payment is already in final state `Completed`, `Failed`, or `Refunded`) | `200 OK` (`duplicate_ignored`) | Persisted with `is_duplicate = true` | `apply_biller_result()` is **not** called; zero duplicate charges, releases, or notifications. |
-| **7. Valid First Callback** | All checks pass and no prior non-duplicate callback exists | `200 OK` (`acknowledged`) | Persisted with `is_duplicate = false` | Calls `apply_biller_result()` (`"success"` -> `CONFIRMED` -> `Completed`; `"failed"` -> `REFUSED` -> `Failed` -> `Refunded`). |
+| **7. Valid First Callback** | All checks pass and no prior non-duplicate callback exists | `200 OK` (`acknowledged`) | Persisted with `is_duplicate = false` | Calls `apply_biller_result(payment_reference, response)` (`"success"` -> `CONFIRMED` -> `Completed`; `"failed"` -> `REFUSED` -> `Failed` -> `Refunded`). |
 
 ### 5.5 TopUpNet – Payment Status Re-query `[Proposed]`
 
-Used if a `TOPUPNET` payment transitions to `Unknown` because the callback did not arrive within the expected callback-wait window.
+Used only if a `TOPUPNET` payment transitions to `Unknown` after exceeding `TOPUPNET_CALLBACK_TIMEOUT_SECONDS` (`5` minutes without a callback) or after an initial HTTP timeout.
 
 * **Endpoint:** `GET /topupnet/v1/topups/{payment_reference}`
 * **Response (`200 OK`):**
-  * `"status": "pending"` -> maps to `BillerResult.NO_ANSWER` (remains `Unknown`).
-  * `"status": "success"` -> maps to `BillerResult.CONFIRMED`.
-  * `"status": "failed"` -> maps to `BillerResult.REFUSED` (only when TopUpNet has a finalized failure record).
-* **Response (`404 Not Found`):** Governed by the Section 2.4 retry-attempt rule (`NO_ANSWER` on attempts 1–2; `REFUSED` only on attempt 3 or nightly reconciliation).
+  * `"status": "pending"` -> `BillerResult.NO_ANSWER` (remains `Unknown`).
+  * `"status": "success"` -> `BillerResult.CONFIRMED`.
+  * `"status": "failed"` -> `BillerResult.REFUSED` (only when TopUpNet has a finalized failure record).
+* **Response (`404 Not Found`):** Maps to `BillerResult.NO_ANSWER` (remains `Unknown` with funds held until nightly reconciliation; see Section 2.3).
 
 ---
 
@@ -490,9 +528,9 @@ Unlike `ELECTROCO`, `AQUACO`, and `TOPUPNET`, NetCo operates exclusively via **o
 
 | Dimension | Live / Async HTTP Billers (`ELECTROCO`, `AQUACO`, `TOPUPNET`) | Batch CSV Biller (`NETCO`) |
 | :--- | :--- | :--- |
-| **Bill Inquiry (`inquire()`)** | Supported over HTTP before payment. | **Not supported.** `NetCoAdapter.inquire()` raises `InquiryNotSupportedError`; customer enters the payment amount directly. |
-| **Payment Execution (`pay()`)** | Real-time HTTP `POST` with `10s` socket timeout. | Appends/writes payment record to the daily outgoing batch CSV (`netco_outgoing_YYYY-MM-DD.csv`) and returns `BillerResult.ACCEPTED`. |
-| **`10s` Timeout & Re-query Loop** | Applies to every HTTP call; timeout -> `Unknown` -> `1m`/`5m`/`15m` `query_status()` retries. | **Does not apply.** Payment remains in `SentToBiller` with funds held until next morning's batch result file is ingested. |
+| **Bill Inquiry (`inquire()`)** | Supported over HTTP before payment. | **Not supported.** `NetCoAdapter.inquire()` raises `InquiryNotSupportedError`; customer enters the payment amount directly on the quote/payment request (`BillInquiry.amount_due`) so `FeeService` computes the tiered fee (`2` or `4 EGP`). |
+| **Payment Execution (`pay()`)** | Real-time HTTP `POST` with `10s` socket timeout. | Appends/writes payment record to the daily outgoing batch CSV (`netco_outgoing_YYYY-MM-DD.csv`) and returns `BillerResponse(result=BillerResult.ACCEPTED)`. |
+| **`10s` Timeout & Re-query Loop** | Applies to HTTP calls; timeout -> `Unknown` -> `1m`/`5m`/`15m` `query_status()` retries. | **Does not apply.** Payment remains in `SentToBiller` with funds held until next morning's batch result file is ingested. |
 | **Final Status Resolution** | Immediate (`ELECTROCO`, `AQUACO`), webhook (`TOPUPNET`), or HTTP `query_status()`. | **Incoming batch result CSV** (`netco_results_YYYY-MM-DD.csv`) ingested the next morning. |
 
 ### 6.2 Outgoing Payment Batch CSV (`netco_outgoing_YYYY-MM-DD.csv`) `[Official + Proposed]`
@@ -534,9 +572,9 @@ PAY-2026-000002,NET67890,500.00,FAILED,,SUBSCRIBER_ACCOUNT_CLOSED
 ### 6.4 NetCo Status Resolution and `query_status()` Behavior `[Official + Proposed]`
 
 * **No Live Status Queries:** NetCo provides no real-time HTTP status endpoint. Accordingly, `NetCoAdapter.query_status(reference)` explicitly raises `StatusQueryNotSupportedError`, and the `Unknown`-payment re-query worker (`1m`/`5m`/`15m` schedule) skips `NETCO` payments.
-* **Batch File Resolution:** Every `NETCO` payment transitions from `FundsHeld` -> `SentToBiller` when written to the outgoing batch file and stays in `SentToBiller` (with funds held) until PayLink's batch ingestion job processes `netco_results_YYYY-MM-DD.csv` the next morning:
-  * Rows with `status = SUCCESS` (and matching `amount`) invoke `apply_biller_result(reference, BillerResult.CONFIRMED)` -> `Completed`.
-  * Rows with `status = FAILED` invoke `apply_biller_result(reference, BillerResult.REFUSED, reason=failure_reason)` -> `Failed` -> `Refunded`.
+* **Batch File Resolution:** Every `NETCO` payment transitions from `FundsHeld` -> `SentToBiller` when queued in the outgoing batch file and stays in `SentToBiller` (with funds held) until PayLink's batch ingestion job processes `netco_results_YYYY-MM-DD.csv` the next morning:
+  * Rows with `status = SUCCESS` (and matching `amount`) invoke `apply_biller_result(reference, BillerResponse(result=BillerResult.CONFIRMED, biller_txn_id=biller_reference))` -> `Completed`.
+  * Rows with `status = FAILED` invoke `apply_biller_result(reference, BillerResponse(result=BillerResult.REFUSED, error_code=failure_reason, failure_reason=f"NetCo refused payment: {failure_reason}"))` -> `Failed` -> `Refunded`.
 
 ---
 
@@ -660,4 +698,99 @@ In Phase 2 (Task C10), ElectroCo upgrades to API v2. By design, **100% of the ch
 | :--- | :--- | :--- | :--- |
 | **Inquiry Endpoint** | `POST /electroco/v1/inquiries` | `POST /electroco/v2/bills/lookup` `[Proposed]` | Configured in `ElectroCoV2Adapter`. |
 | **Payment Endpoint** | `POST /electroco/v1/payments` | `POST /electroco/v2/transactions` `[Proposed]` | Configured in `ElectroCoV2Adapter`. |
-| **Re-query Endpoint** | `GET /electroco/v1/payments/{payment_reference}` | `GET /electroco/v2/transactions/{payment_reference}` `[Proposed]` | Configured in `ElectroCoV2Adapter`.
+| **Re-query Endpoint** | `GET /electroco/v1/payments/{payment_reference}` | `GET /electroco/v2/transactions/{payment_reference}` `[Proposed]` | Configured in `ElectroCoV2Adapter`. |
+| **Field Names** `[Official]` | `meter_number`, `amount_egp`, `payment_reference`, `biller_txn_id` | `meter_id`, `amount_piasters`, `external_ref`, `provider_receipt_id` `[Proposed]` | Maps `BillInquiry` and `BillerRequest` fields to V2 schema. |
+| **Monetary Unit** `[Official]` | EGP string (`"350.00"`) | Integer piasters (`35000`) | Outbound: `int((amount_egp * Decimal("100")).quantize(Decimal("1")))`. Inbound: `(Decimal(amount_piasters) / Decimal("100")).quantize(Decimal("0.01"))`. |
+| **Request Signing** `[Official]` | None | `X-Signature` and `X-Timestamp` headers `[Proposed]` | Computes `HMAC-SHA256` hex digest over `"{timestamp}.{raw_body}"` using `ELECTROCO_V2_SECRET`. |
+
+### 9.3 Piaster Conversion and HMAC-SHA256 Signing Specification `[Proposed]`
+
+1. **Exact Piaster Conversion (No Floating Point):**
+   * Outbound (`EGP -> Piasters`): `amount_piasters = int((amount_egp * Decimal("100")).to_integral_value())` (e.g., `Decimal("350.00") -> 35000`).
+   * Inbound (`Piasters -> EGP`): `amount_egp = (Decimal(amount_piasters) / Decimal("100")).quantize(Decimal("0.01"))` (e.g., `35000 -> Decimal("350.00")`).
+
+2. **Request Signing (`X-Timestamp` and `X-Signature`):**
+   * Every V2 HTTP request (`POST` and `GET`) includes:
+     * `X-Timestamp`: Current UTC ISO-8601 timestamp (e.g., `2026-12-10T10:15:30Z`).
+     * `X-Signature`: Lowercase hex `HMAC-SHA256` digest computed with key `ELECTROCO_V2_SECRET` over the UTF-8 string `f"{timestamp}.{raw_body}"` (where `raw_body` is the exact serialized JSON string for `POST`, or `""` for `GET`).
+   * If `X-Signature` is missing or invalid, ElectroCo V2 returns `401 Unauthorized` (`INVALID_SIGNATURE`), which the adapter maps to `BillerResult.REFUSED` (`error_code="INVALID_SIGNATURE"`).
+
+### 9.4 ElectroCo V2 Sample Payloads `[Proposed]`
+
+* **ElectroCo V2 – Bill Inquiry (`POST /electroco/v2/bills/lookup`):**
+  * **Headers:**
+
+```http
+Content-Type: application/json
+X-Timestamp: 2026-12-10T10:15:25Z
+X-Signature: 4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a
+```
+
+  * **Request:**
+
+```json
+{
+  "meter_id": "123456789"
+}
+```
+
+  * **Response (`200 OK` -> adapter returns `Decimal("350.00")`):**
+
+```json
+{
+  "outcome": "OK",
+  "meter_id": "123456789",
+  "amount_piasters": 35000
+}
+```
+
+* **ElectroCo V2 – Bill Payment (`POST /electroco/v2/transactions`):**
+  * **Headers:**
+
+```http
+Content-Type: application/json
+X-Timestamp: 2026-12-10T10:15:30Z
+X-Signature: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+```
+
+  * **Request:**
+
+```json
+{
+  "external_ref": "PAY-2026-000001",
+  "meter_id": "123456789",
+  "amount_piasters": 35000
+}
+```
+
+  * **Response (`200 OK` -> `BillerResult.CONFIRMED`):**
+
+```json
+{
+  "outcome": "SETTLED",
+  "external_ref": "PAY-2026-000001",
+  "provider_receipt_id": "ECV2-900142",
+  "amount_piasters": 35000,
+  "settled_at": "2026-12-10T10:15:30Z"
+}
+```
+
+* **ElectroCo V2 – Payment Status Re-query (`GET /electroco/v2/transactions/{payment_reference}`):**
+  * **Headers:**
+
+```http
+X-Timestamp: 2026-12-10T10:16:30Z
+X-Signature: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+```
+
+  * **Response (`200 OK` -> `BillerResult.CONFIRMED`):**
+
+```json
+{
+  "outcome": "SETTLED",
+  "external_ref": "PAY-2026-000001",
+  "provider_receipt_id": "ECV2-900142",
+  "amount_piasters": 35000,
+  "settled_at": "2026-12-10T10:15:42Z"
+}
+```
