@@ -18,6 +18,17 @@ services:
     depends_on:
       db:
         condition: service_healthy
+  mock-billers:
+    build:
+      context: .
+      dockerfile: Dockerfile.mock-billers
+    ports:
+      - "8001:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 volumes:
   pgdata:
