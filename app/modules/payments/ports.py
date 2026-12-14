@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Protocol
 
-from .types import BillInquiry, BillerRequest, BillerResponse, BillerService, Hold
+from .types import BillerRequest, BillerResponse, BillerService, BillInquiry, Hold
 
 
 class WalletPort(Protocol):
