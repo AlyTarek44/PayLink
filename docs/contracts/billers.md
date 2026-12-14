@@ -257,7 +257,7 @@ Used when the initial `POST /electroco/v1/payments` times out (`> 10s`, Hard Cas
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
-<soap:Envelope xmlns:soap="[http://schemas.xmlsoap.org/soap/envelope/](http://schemas.xmlsoap.org/soap/envelope/)" xmlns:aq="[http://aquaco.eg/billing](http://aquaco.eg/billing)">
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:aq="http://aquaco.eg/billing">
   <soap:Body>
     <aq:InquireWaterBillRequest>
       <aq:AccountRef>WTR-440192</aq:AccountRef>
@@ -270,7 +270,7 @@ Used when the initial `POST /electroco/v1/payments` times out (`> 10s`, Hard Cas
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
-<soap:Envelope xmlns:soap="[http://schemas.xmlsoap.org/soap/envelope/](http://schemas.xmlsoap.org/soap/envelope/)" xmlns:aq="[http://aquaco.eg/billing](http://aquaco.eg/billing)">
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:aq="http://aquaco.eg/billing">
   <soap:Body>
     <aq:InquireWaterBillResponse>
       <aq:ResultCode>00</aq:ResultCode>
@@ -289,7 +289,7 @@ Used when the initial `POST /electroco/v1/payments` times out (`> 10s`, Hard Cas
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
-<soap:Envelope xmlns:soap="[http://schemas.xmlsoap.org/soap/envelope/](http://schemas.xmlsoap.org/soap/envelope/)" xmlns:aq="[http://aquaco.eg/billing](http://aquaco.eg/billing)">
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:aq="http://aquaco.eg/billing">
   <soap:Body>
     <aq:PayWaterBillRequest>
       <aq:ExternalRef>PAY-2026-000002</aq:ExternalRef>
@@ -305,7 +305,7 @@ Used when the initial `POST /electroco/v1/payments` times out (`> 10s`, Hard Cas
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
-<soap:Envelope xmlns:soap="[http://schemas.xmlsoap.org/soap/envelope/](http://schemas.xmlsoap.org/soap/envelope/)" xmlns:aq="[http://aquaco.eg/billing](http://aquaco.eg/billing)">
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:aq="http://aquaco.eg/billing">
   <soap:Body>
     <aq:PayWaterBillResponse>
       <aq:ResultCode>00</aq:ResultCode>
@@ -321,7 +321,7 @@ Used when the initial `POST /electroco/v1/payments` times out (`> 10s`, Hard Cas
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
-<soap:Envelope xmlns:soap="[http://schemas.xmlsoap.org/soap/envelope/](http://schemas.xmlsoap.org/soap/envelope/)" xmlns:aq="[http://aquaco.eg/billing](http://aquaco.eg/billing)">
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:aq="http://aquaco.eg/billing">
   <soap:Body>
     <aq:PayWaterBillResponse>
       <aq:ResultCode>AQ_ERR_OVERPAY</aq:ResultCode>
@@ -339,7 +339,7 @@ Used when the initial `POST /electroco/v1/payments` times out (`> 10s`, Hard Cas
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
-<soap:Envelope xmlns:soap="[http://schemas.xmlsoap.org/soap/envelope/](http://schemas.xmlsoap.org/soap/envelope/)" xmlns:aq="[http://aquaco.eg/billing](http://aquaco.eg/billing)">
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:aq="http://aquaco.eg/billing">
   <soap:Body>
     <aq:QueryWaterPaymentRequest>
       <aq:ExternalRef>PAY-2026-000002</aq:ExternalRef>
