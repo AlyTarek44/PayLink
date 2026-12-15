@@ -8,6 +8,7 @@ class BillerSettings:
     timeout_seconds: float
     electroco_base_url: str
     electroco_api_version: str
+    aquaco_base_url: str = "http://mock-billers:8001"
 
 
 def load_biller_settings() -> BillerSettings:
@@ -24,9 +25,11 @@ def load_biller_settings() -> BillerSettings:
 
     electroco_base_url = os.getenv("ELECTROCO_BASE_URL", "http://mock-billers:8001").strip()
     electroco_api_version = os.getenv("ELECTROCO_API_VERSION", "v1").strip().lower()
+    aquaco_base_url = os.getenv("AQUACO_BASE_URL", "http://mock-billers:8001").strip()
 
     return BillerSettings(
         timeout_seconds=timeout_seconds,
         electroco_base_url=electroco_base_url,
         electroco_api_version=electroco_api_version,
+        aquaco_base_url=aquaco_base_url,
     )

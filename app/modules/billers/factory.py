@@ -1,5 +1,6 @@
 from collections.abc import Callable
 
+from app.modules.billers.adapters.aquaco import AquaCoAdapter
 from app.modules.billers.adapters.base import BillerAdapter
 from app.modules.billers.adapters.electroco import ElectroCoAdapter
 from app.modules.billers.config import BillerSettings, load_biller_settings
@@ -19,8 +20,16 @@ def _build_electroco_adapter(settings: BillerSettings) -> BillerAdapter:
     )
 
 
+def _build_aquaco_adapter(settings: BillerSettings) -> BillerAdapter:
+    return AquaCoAdapter(
+        base_url=settings.aquaco_base_url,
+        timeout_seconds=settings.timeout_seconds,
+    )
+
+
 DEFAULT_REGISTRY: dict[str, AdapterBuilder] = {
     "ELECTROCO": _build_electroco_adapter,
+    "AQUACO": _build_aquaco_adapter,
 }
 
 

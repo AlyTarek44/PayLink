@@ -2,6 +2,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.modules.billers.adapters.aquaco import AquaCoAdapter
 from app.modules.billers.adapters.base import BillerAdapter
 from app.modules.billers.adapters.electroco import ElectroCoAdapter
 from app.modules.billers.config import BillerSettings, load_biller_settings
@@ -25,6 +26,12 @@ def test_factory_returns_electroco_adapter() -> None:
     factory = BillerFactory()
     adapter = factory.for_biller_code("electroco")
     assert isinstance(adapter, ElectroCoAdapter)
+
+
+def test_factory_returns_aquaco_adapter() -> None:
+    factory = BillerFactory()
+    adapter = factory.for_biller_code("aquaco")
+    assert isinstance(adapter, AquaCoAdapter)
 
 
 def test_factory_unknown_biller_code_raises() -> None:
