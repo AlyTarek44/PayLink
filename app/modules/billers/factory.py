@@ -1,0 +1,49 @@
+from collections.abc import Callable
+
+from app.modules.billers.adapters.aquaco import AquaCoAdapter
+from app.modules.billers.adapters.base import BillerAdapter
+from app.modules.billers.adapters.electroco import ElectroCoAdapter
+from app.modules.billers.config import BillerSettings, load_biller_settings
+from app.modules.billers.errors import UnknownBillerError, UnsupportedBillerVersionError
+
+AdapterBuilder = Callable[[BillerSettings], BillerAdapter]
+
+
+def _build_electroco_adapter(settings: BillerSettings) -> BillerAdapter:
+    if settings.electroco_api_version != "v1":
+        raise UnsupportedBillerVersionError(
+            f"Unsupported ElectroCo API version: {settings.electroco_api_version}"
+        )
+    return ElectroCoAdapter(
+        base_url=settings.electroco_base_url,
+        timeout_seconds=settings.timeout_seconds,
+    )
+
+
+def _build_aquaco_adapter(settings: BillerSettings) -> BillerAdapter:
+    return AquaCoAdapter(
+        base_url=settings.aquaco_base_url,
+        timeout_seconds=settings.timeout_seconds,
+    )
+
+
+DEFAULT_REGISTRY: dict[str, AdapterBuilder] = {
+    "ELECTROCO": _build_electroco_adapter,
+    "AQUACO": _build_aquaco_adapter,
+}
+
+
+class BillerFactory:
+    def __init__(self, settings: BillerSettings | None = None) -> None:
+        self._settings = settings if settings is not None else load_biller_settings()
+        self._registry: dict[str, AdapterBuilder] = dict(DEFAULT_REGISTRY)
+
+    def register(self, biller_code: str, builder: AdapterBuilder) -> None:
+        self._registry[biller_code.strip().upper()] = builder
+
+    def for_biller_code(self, biller_code: str) -> BillerAdapter:
+        normalized_code = biller_code.strip().upper()
+        builder = self._registry.get(normalized_code)
+        if builder is None:
+            raise UnknownBillerError(f"Unknown biller code: {biller_code}")
+        return builder(self._settings)
