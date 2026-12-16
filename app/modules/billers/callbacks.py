@@ -18,9 +18,7 @@ class CallbackContext:
 
 
 class CallbackRepository(Protocol):
-    def find_topupnet_request(
-        self, payment_reference: str
-    ) -> CallbackContext | None: ...
+    def find_topupnet_request(self, payment_reference: str) -> CallbackContext | None: ...
 
     def has_first_callback(self, biller_request_id: int) -> bool: ...
 
