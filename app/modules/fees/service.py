@@ -1,4 +1,4 @@
-"""FeeService implementing Person B's FeePort (initial monolithic version before Strategy)."""
+"""FeeService implementing Person B's FeePort via the Strategy pattern."""
 
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import FeeRuleNotFoundError, ValidationError
 from app.core.money import ensure_non_negative, ensure_positive, quantize_egp, to_decimal
 from app.modules.fees.models import CommissionRule, FeeRule, FeeTier, Promotion
+from app.modules.fees.strategies import build_strategy_from_rule
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,7 +32,10 @@ class ServiceLookupPort(Protocol):
 
 
 class FeeService:
-    """Calculates service fees and agent commissions (initial if/elif implementation)."""
+    """Calculates service fees (Strategy + promotions) and agent commissions.
+
+    Implements ``app.modules.payments.ports.FeePort`` without committing the session.
+    """
 
     def __init__(
         self,
@@ -62,7 +66,7 @@ class FeeService:
         amount: Decimal,
         at: datetime,
     ) -> Decimal:
-        """Calculate the fee using inline rule-type branching (to be refactored to Strategy)."""
+        """Resolve the configured FeeStrategy for a category, honoring active promotions."""
         valid_amount = ensure_positive(amount, field="amount")
         if biller_id is not None and self._has_active_promotion(biller_id, at.date()):
             return Decimal("0.00")
@@ -71,39 +75,8 @@ class FeeService:
         if rule is None:
             raise FeeRuleNotFoundError(f"No fee rule configured for category {category!r}")
 
-        rule_type = rule.rule_type.upper()
-        if rule_type == "FIXED":
-            if rule.fixed_fee is None:
-                raise ValidationError(f"FIXED rule for {rule.category} missing fixed_fee")
-            return ensure_non_negative(rule.fixed_fee, field="fixed_fee")
-
-        elif rule_type == "PERCENTAGE":
-            if rule.rate is None or rule.minimum_fee is None:
-                raise ValidationError(
-                    f"PERCENTAGE rule for {rule.category} missing rate/minimum_fee"
-                )
-            rate = to_decimal(rule.rate)
-            if rate < Decimal("0"):
-                raise ValidationError("rate cannot be negative")
-            minimum_fee = ensure_non_negative(rule.minimum_fee, field="minimum_fee")
-            raw_fee = quantize_egp(valid_amount * rate)
-            return max(raw_fee, minimum_fee)
-
-        elif rule_type == "TIERED":
-            if not rule.tiers:
-                raise ValidationError(f"TIERED rule for {rule.category} has no tiers")
-            bounded = sorted(
-                (t for t in rule.tiers if t.up_to_amount is not None),
-                key=lambda t: to_decimal(t.up_to_amount),  # type: ignore[arg-type]
-            )
-            unbounded = [t for t in rule.tiers if t.up_to_amount is None]
-            for tier in (*bounded, *unbounded):
-                if tier.up_to_amount is None or valid_amount <= quantize_egp(tier.up_to_amount):
-                    return ensure_non_negative(tier.fee, field="tier.fee")
-            raise ValidationError(f"No fee tier covers amount {valid_amount}")
-
-        else:
-            raise ValidationError(f"Unsupported fee rule_type: {rule.rule_type!r}")
+        strategy = build_strategy_from_rule(rule)
+        return strategy.calculate(valid_amount)
 
     def calculate_commission(self, fee: Decimal) -> Decimal:
         """Calculate agent commission from a service fee (FeePort)."""
@@ -154,6 +127,7 @@ class FeeService:
                     )
                 )
         self._session.flush()
+        build_strategy_from_rule(rule)
         return rule
 
     def create_promotion(self, *, biller_id: int, start_date: date, end_date: date) -> Promotion:

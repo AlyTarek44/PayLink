@@ -172,3 +172,28 @@ def test_fee_service_raises_when_rule_missing(db_session):
         service.calculate_fee(
             99, Decimal("100.00"), datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
         )
+
+
+def test_fee_strategies_directly():
+    from app.modules.fees.strategies import (
+        FeeStrategy,
+        FixedFeeStrategy,
+        PercentageFeeStrategy,
+        TieredFeeStrategy,
+        TierSpec,
+    )
+
+    fixed: FeeStrategy = FixedFeeStrategy(Decimal("2.50"))
+    pct: FeeStrategy = PercentageFeeStrategy(rate=Decimal("0.0150"), minimum_fee=Decimal("1.00"))
+    tiered: FeeStrategy = TieredFeeStrategy(
+        [
+            TierSpec(up_to_amount=Decimal("200.00"), fee=Decimal("2.00")),
+            TierSpec(up_to_amount=None, fee=Decimal("4.00")),
+        ]
+    )
+
+    assert fixed.calculate(Decimal("500.00")) == Decimal("2.50")
+    assert pct.calculate(Decimal("50.00")) == Decimal("1.00")
+    assert pct.calculate(Decimal("200.00")) == Decimal("3.00")
+    assert tiered.calculate(Decimal("200.00")) == Decimal("2.00")
+    assert tiered.calculate(Decimal("200.01")) == Decimal("4.00")
