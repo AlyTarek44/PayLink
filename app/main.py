@@ -1,11 +1,32 @@
+"""PayLink FastAPI application entry point."""
+
 import os
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
-app = FastAPI(title="PayLink", version="0.1.0")
+from app.core.errors import PayLinkError
+from app.modules.accounts.api import router as accounts_router
+from app.modules.audit.api import router as audit_router
+from app.modules.fees.api import router as fees_router
+
+app = FastAPI(title="PayLink", version="0.2.0")
 
 
-# Just to test the app and have GH workflow run the first phase test
+@app.exception_handler(PayLinkError)
+def handle_paylink_error(_request: Request, exc: PayLinkError) -> JSONResponse:
+    """Translate domain errors into consistent JSON API responses."""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": exc.code, "detail": exc.message},
+    )
+
+
+app.include_router(accounts_router)
+app.include_router(fees_router)
+app.include_router(audit_router)
+
+
 @app.get("/health")
 def health():
     return {"status": "ok", "database_url_set": bool(os.getenv("DATABASE_URL"))}
