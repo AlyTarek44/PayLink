@@ -1,0 +1,30 @@
+# Each module has one owner who must review changes to it.
+# Order matters: the last matching pattern wins.
+
+# Person A - Money core (Accounts and Wallet, Audit, Fees and Commissions, shared core)
+/app/core/                       @maru0x11
+/app/modules/accounts/           @maru0x11
+/app/modules/audit/              @maru0x11
+/app/modules/fees/               @maru0x11
+/docs/contracts/money-core.md    @maru0x11
+
+# Person B - Payment engine (Payment Processing, Fraud Checks)
+/app/modules/payments/           @AlyTarek44
+/docs/contracts/payments.md      @AlyTarek44
+
+# Person C - Biller integration (add the GitHub username of Abdelrahman before enabling)
+# /app/modules/billers/          @<abdelrahman-github-username>
+# /mock_billers/                 @<abdelrahman-github-username>
+# /docs/contracts/billers.md     @<abdelrahman-github-username>
+
+# Person D - Platform and edges (Catalog, Notifications, Reconciliation, CI/CD, Docker, migrations)
+/app/modules/catalog/            @MohamedZ3eem
+/app/modules/notifications/      @MohamedZ3eem
+/app/modules/reconciliation/     @MohamedZ3eem
+/migrations/                     @MohamedZ3eem
+/alembic.ini                     @MohamedZ3eem
+/.github/                        @MohamedZ3eem
+/Dockerfile*                     @MohamedZ3eem
+/docker-compose*.yml             @MohamedZ3eem
+/scripts/                        @MohamedZ3eem
+/docs/adr/                       @MohamedZ3eem
