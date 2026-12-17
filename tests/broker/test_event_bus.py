@@ -195,3 +195,16 @@ def test_workers_ignore_events_that_are_not_theirs(bus, factory, customer_id):
     bus.publish("PAYMENT_COMPLETED", _event(customer_id))
 
     assert worker.run_once() == 0
+
+
+def test_factory_returns_in_process_publisher_by_default_and_redis_bus_on_request(
+    monkeypatch, factory
+):
+    from app.broker.factory import build_event_publisher
+    from app.modules.notifications.publisher import NotificationPublisher
+
+    with factory() as session:
+        monkeypatch.delenv("EVENT_BUS", raising=False)
+        assert isinstance(build_event_publisher(session), NotificationPublisher)
+        monkeypatch.setenv("EVENT_BUS", "redis")
+        assert isinstance(build_event_publisher(session), RedisEventBus)
