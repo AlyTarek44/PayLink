@@ -12,6 +12,7 @@ from app.core.database import Base
 from app.modules.accounts import models as _accounts_models  # noqa: F401
 from app.modules.audit import models as _audit_models  # noqa: F401
 from app.modules.fees import models as _fees_models  # noqa: F401
+from app.modules.payments import models as _payments_models  # noqa: F401
 
 config = context.config
 if config.config_file_name is not None:
