@@ -1,5 +1,7 @@
 # Performance, availability and modifiability of the chosen architecture
 
+Status: the 100/s target is verified for the money core and not yet for the full payment path.
+
 Choice: modular monolith (ADR-1) with Notifications and Reconciliation moved behind a Redis
 Streams broker (ADR-4), PostgreSQL 16, Docker Compose on one machine.
 
@@ -8,11 +10,21 @@ Streams broker (ADR-4), PostgreSQL 16, Docker Compose on one machine.
 - Money movement is in-process and in one database transaction, so there is no network hop
   between Payments, Wallet and Fees. The expensive call is the biller; mock billers answer
   in milliseconds, real billers are the limit.
-- Measured with `scripts/load_test.py` (open-loop, fixed rate) against the money-core
-  top-up endpoint, 2 uvicorn workers, local Postgres 16, 2 vCPU: **6000 requests in 60 s,
-  100.0 per second, 0 errors, p50 11 ms, p95 16 ms, p99 20 ms.** This proves the tool and the
-  database path; the full `pay` scenario (inquiry plus payment against mock billers) must be
-  run once Payments is merged: `python scripts/load_test.py --scenario pay --rate 100 --seconds 60`.
+- Measured with `scripts/load_test.py` (open-loop, fixed rate), 2 uvicorn workers, local
+  Postgres 16, on a shared 2 vCPU machine that also ran the mock billers and the load generator:
+  - Money-core top-up endpoint: **6000 requests in 60 s, 100.0 per second, 0 errors, p95 16 ms.**
+  - **Real payments** (`--scenario pay`, ElectroCo mock, catalog, fees, hold, capture, audit,
+    SMS and push): 6000 sent, 5996 Completed, 4 errors, but only **26.5 per second** was
+    sustained, so **the 100/s target was NOT met on this machine** (queueing: p50 83 s).
+  - Profile of one payment: about 260 ms in total, of which 205 ms is the mock biller's
+    simulated latency and about 55 ms is PayLink's own work (SQL and Python). At about 55 ms of
+    CPU per payment, one core serves roughly 18 payments/s, so 100/s needs about 6 cores for
+    the API alone. On 2 shared cores 26/s is what we should expect: it looks CPU-bound, not
+    lock-bound (the biller wait does not hold a shared row lock), but this is not proven.
+  - Next step: run `scripts/load_test.py --scenario pay --rate 100 --seconds 60` on the team
+    laptop with `UVICORN_WORKERS` set to its core count (the Dockerfile default is 4) and record
+    the result here. Cheap optimisations if it still falls short: fewer audit/state-history
+    flushes per payment, one commit instead of several, and a connection pool sized for the workers.
 - Slow work is off the request path: notifications and reconciliation run in workers.
 - Expected bottleneck: row locks on a hot wallet (hard case 4 serialises payments of the same
   customer by design) and the connection pool. Scale by adding uvicorn workers first.
