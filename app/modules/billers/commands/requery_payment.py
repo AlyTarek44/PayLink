@@ -51,6 +51,14 @@ class RequeryPaymentCommand:
         self._repository = repository
         self._apply_biller_result = apply_biller_result
 
+    def _outcome(self, result: BillerResult, applied: bool) -> RequeryOutcome:
+        return RequeryOutcome(
+            payment_reference=self._due.payment_reference,
+            attempt_number=self._due.attempt_number,
+            result=result,
+            applied=applied,
+        )
+
     def execute(self) -> RequeryOutcome:
         try:
             adapter = self._adapter_for(self._due.biller_code)
@@ -61,28 +69,13 @@ class RequeryPaymentCommand:
                 self._due.payment_reference,
             )
             self._repository.record_result(self._due.retry_attempt_id, BillerResult.NO_ANSWER)
-            return RequeryOutcome(
-                payment_reference=self._due.payment_reference,
-                attempt_number=self._due.attempt_number,
-                result=BillerResult.NO_ANSWER,
-                applied=False,
-            )
+            return self._outcome(BillerResult.NO_ANSWER, applied=False)
 
         if response.result in {BillerResult.CONFIRMED, BillerResult.REFUSED}:
             # Apply before recording so a failed apply leaves the retry row open.
             self._apply_biller_result(self._due.payment_reference, response)
             self._repository.record_result(self._due.retry_attempt_id, response.result)
-            return RequeryOutcome(
-                payment_reference=self._due.payment_reference,
-                attempt_number=self._due.attempt_number,
-                result=response.result,
-                applied=True,
-            )
+            return self._outcome(response.result, applied=True)
 
         self._repository.record_result(self._due.retry_attempt_id, BillerResult.NO_ANSWER)
-        return RequeryOutcome(
-            payment_reference=self._due.payment_reference,
-            attempt_number=self._due.attempt_number,
-            result=BillerResult.NO_ANSWER,
-            applied=False,
-        )
+        return self._outcome(BillerResult.NO_ANSWER, applied=False)
