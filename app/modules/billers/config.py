@@ -11,6 +11,34 @@ class BillerSettings:
     aquaco_base_url: str = "http://mock-billers:8001"
     topupnet_base_url: str = "http://mock-billers:8001"
     topupnet_callback_url: str = "http://api:8000/api/v1/callbacks/topupnet"
+    retry_delays_seconds: tuple[int, ...] = (60, 300, 900)
+
+
+def _parse_retry_delays(raw_value: str) -> tuple[int, ...]:
+    stripped = raw_value.strip()
+    if not stripped:
+        raise ValueError(f"BILLER_RETRY_DELAYS_SECONDS must not be empty, got {raw_value!r}")
+    delays: list[int] = []
+    for part in stripped.split(","):
+        item = part.strip()
+        if not item:
+            raise ValueError(
+                "BILLER_RETRY_DELAYS_SECONDS must contain only positive integers, "
+                f"got {raw_value!r}"
+            )
+        try:
+            delay = int(item)
+        except ValueError as exc:
+            raise ValueError(
+                "BILLER_RETRY_DELAYS_SECONDS must contain only positive integers, "
+                f"got {raw_value!r}"
+            ) from exc
+        if delay <= 0:
+            raise ValueError(
+                f"BILLER_RETRY_DELAYS_SECONDS values must be greater than 0, got {raw_value!r}"
+            )
+        delays.append(delay)
+    return tuple(delays)
 
 
 def load_biller_settings() -> BillerSettings:
@@ -32,6 +60,9 @@ def load_biller_settings() -> BillerSettings:
     topupnet_callback_url = os.getenv(
         "TOPUPNET_CALLBACK_URL", "http://api:8000/api/v1/callbacks/topupnet"
     ).strip()
+    retry_delays_seconds = _parse_retry_delays(
+        os.getenv("BILLER_RETRY_DELAYS_SECONDS", "60,300,900")
+    )
 
     return BillerSettings(
         timeout_seconds=timeout_seconds,
@@ -40,4 +71,5 @@ def load_biller_settings() -> BillerSettings:
         aquaco_base_url=aquaco_base_url,
         topupnet_base_url=topupnet_base_url,
         topupnet_callback_url=topupnet_callback_url,
+        retry_delays_seconds=retry_delays_seconds,
     )
