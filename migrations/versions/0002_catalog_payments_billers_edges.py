@@ -225,14 +225,19 @@ def upgrade() -> None:
         sa.UniqueConstraint("event", "channel", name="uq_message_template_event_channel"),
     )
     c1, f1 = _fk("account_id", "account.id", "fk_notification_account")
-    c2, f2 = _fk("payment_id", "payment.id", "fk_notification_payment")
-    c3, f3 = _fk("template_id", "message_template.id", "fk_notification_template")
+    # payment_id and template_id are nullable: Notifications consumes events that carry only
+    # payment_reference, so it must not depend on the payment row to store a message.
+    c2, f2 = _fk("payment_id", "payment.id", "fk_notification_payment", nullable=True)
+    c3, f3 = _fk("template_id", "message_template.id", "fk_notification_template", nullable=True)
     op.create_table(
         "notification",
         _pk(),
         c1,
         c2,
         c3,
+        sa.Column("event_id", sa.String(64), nullable=False),
+        sa.Column("event", sa.String(30), nullable=False),
+        sa.Column("payment_reference", sa.String(64), nullable=False),
         sa.Column("channel", sa.String(30), nullable=False),
         sa.Column("message", sa.Text(), nullable=False),
         sa.Column("status", sa.String(30), nullable=False),
@@ -240,6 +245,8 @@ def upgrade() -> None:
         f1,
         f2,
         f3,
+        # A consumer sees an event at most once per channel (events are deduplicated by id).
+        sa.UniqueConstraint("event_id", "channel", name="uq_notification_event_channel"),
     )
     op.create_index("ix_notification_status", "notification", ["status"])
 
