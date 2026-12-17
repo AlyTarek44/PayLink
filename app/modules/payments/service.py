@@ -77,6 +77,17 @@ class PaymentService:
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
+    def _publish_status(self, payment: Payment) -> None:
+        if self._notifications is not None:
+            self._notifications.publish(
+                "payment.processed",
+                {
+                    "payment_reference": payment.reference,
+                    "customer_id": payment.customer_id,
+                    "state": payment.state.value,
+                },
+            )
+
     def create_and_pay(self, request: PaymentRequest, *, now: datetime) -> Payment:
         request_hash = self._hash_request(request)
         existing_ref = self._idempotency.get(request.idempotency_key, request_hash)
@@ -120,6 +131,7 @@ class PaymentService:
             payment.move_to(PaymentState.REJECTED, rejection_reason.value)
             self._repository.save(payment)
             self._idempotency.save(request.idempotency_key, request_hash, payment.reference)
+            self._publish_status(payment)
             return payment
 
         try:
@@ -128,6 +140,7 @@ class PaymentService:
             payment.move_to(PaymentState.REJECTED, RejectionReason.INSUFFICIENT_FUNDS.value)
             self._repository.save(payment)
             self._idempotency.save(request.idempotency_key, request_hash, payment.reference)
+            self._publish_status(payment)
             return payment
 
         payment.move_to(PaymentState.FUNDS_HELD, "Funds reserved in wallet")
@@ -146,7 +159,7 @@ class PaymentService:
 
         if biller_response.result == BillerResult.CONFIRMED:
             self._wallet.capture_hold(payment.reference)
-            self._fees.credit_fee_income(payment.reference, fee)
+            self._wallet.credit_fee_income(payment.reference, fee)
             commission = self._fees.calculate_commission(fee)
             if request.agent_id is not None and commission > Decimal("0"):
                 self._wallet.transfer_commission(payment.reference, request.agent_id, commission)
@@ -163,15 +176,44 @@ class PaymentService:
 
         self._repository.save(payment)
         self._idempotency.save(request.idempotency_key, request_hash, payment.reference)
+        self._publish_status(payment)
+        return payment
 
-        if self._notifications is not None:
-            self._notifications.publish(
-                "payment.processed",
-                {
-                    "payment_reference": payment.reference,
-                    "customer_id": payment.customer_id,
-                    "state": payment.state.value,
-                },
+    def apply_biller_result(
+        self,
+        payment_reference: str,
+        response: BillerResponse,
+        *,
+        agent_id: int | None = None,
+    ) -> Payment:
+        """Apply a delayed or reconciled biller outcome to an existing payment."""
+        payment = self._repository.get_by_reference(payment_reference)
+        if payment is None:
+            raise KeyError(f"Unknown payment reference: {payment_reference}")
+
+        if payment.state in {
+            PaymentState.COMPLETED,
+            PaymentState.FAILED,
+            PaymentState.REJECTED,
+            PaymentState.REFUNDED,
+        }:
+            return payment
+
+        if response.result == BillerResult.CONFIRMED:
+            self._wallet.capture_hold(payment.reference)
+            self._wallet.credit_fee_income(payment.reference, payment.fee)
+            commission = self._fees.calculate_commission(payment.fee)
+            if agent_id is not None and commission > Decimal("0"):
+                self._wallet.transfer_commission(payment.reference, agent_id, commission)
+            payment.move_to(
+                PaymentState.COMPLETED,
+                response.biller_txn_id or BillerResult.CONFIRMED.value,
             )
+        elif response.result in {BillerResult.REFUSED, BillerResult.ACCEPTED}:
+            reason = response.failure_reason or response.result.value
+            self._wallet.release_hold(payment.reference, reason)
+            payment.move_to(PaymentState.FAILED, reason)
 
+        self._repository.save(payment)
+        self._publish_status(payment)
         return payment
