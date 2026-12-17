@@ -13,6 +13,7 @@ class BillerSettings:
     topupnet_callback_url: str = "http://api:8000/api/v1/callbacks/topupnet"
     retry_delays_seconds: tuple[int, ...] = (60, 300, 900)
     electroco_v2_secret: str = ""
+    netco_batch_dir: str = "data/netco"
 
 
 def _parse_retry_delays(raw_value: str) -> tuple[int, ...]:
@@ -65,6 +66,7 @@ def load_biller_settings() -> BillerSettings:
     retry_delays_seconds = _parse_retry_delays(
         os.getenv("BILLER_RETRY_DELAYS_SECONDS", "60,300,900")
     )
+    netco_batch_dir = os.getenv("NETCO_BATCH_DIR", "data/netco").strip() or "data/netco"
 
     return BillerSettings(
         timeout_seconds=timeout_seconds,
@@ -75,4 +77,5 @@ def load_biller_settings() -> BillerSettings:
         topupnet_callback_url=topupnet_callback_url,
         retry_delays_seconds=retry_delays_seconds,
         electroco_v2_secret=electroco_v2_secret,
+        netco_batch_dir=netco_batch_dir,
     )

@@ -4,6 +4,7 @@ from app.modules.billers.adapters.aquaco import AquaCoAdapter
 from app.modules.billers.adapters.base import BillerAdapter
 from app.modules.billers.adapters.electroco import ElectroCoAdapter
 from app.modules.billers.adapters.electroco_v2 import ElectroCoV2Adapter
+from app.modules.billers.adapters.netco import NetCoAdapter
 from app.modules.billers.adapters.topupnet import TopUpNetAdapter
 from app.modules.billers.config import BillerSettings, load_biller_settings
 from app.modules.billers.errors import (
@@ -48,10 +49,15 @@ def _build_topupnet_adapter(settings: BillerSettings) -> BillerAdapter:
     )
 
 
+def _build_netco_adapter(settings: BillerSettings) -> BillerAdapter:
+    return NetCoAdapter(batch_dir=settings.netco_batch_dir)
+
+
 DEFAULT_REGISTRY: dict[str, AdapterBuilder] = {
     "ELECTROCO": _build_electroco_adapter,
     "AQUACO": _build_aquaco_adapter,
     "TOPUPNET": _build_topupnet_adapter,
+    "NETCO": _build_netco_adapter,
 }
 
 
