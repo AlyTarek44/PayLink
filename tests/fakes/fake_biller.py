@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from app.modules.payments.types import (
+from app.modules.billers.types import (
     BillerRequest,
     BillerResponse,
     BillerResult,

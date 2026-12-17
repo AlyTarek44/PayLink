@@ -3,12 +3,8 @@
 from decimal import Decimal
 from typing import Literal
 
+from app.core.errors import InsufficientFundsError
 from app.modules.payments.types import Hold
-
-
-class InsufficientFundsError(RuntimeError):
-    """Raised when a customer cannot cover a hold."""
-
 
 FailureMethod = Literal[
     "hold_funds",
