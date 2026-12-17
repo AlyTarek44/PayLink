@@ -1,5 +1,6 @@
 import hashlib
 import json
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -77,14 +78,39 @@ class PaymentService:
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def _event_name_for_state(state: PaymentState) -> str:
+        if state == PaymentState.COMPLETED:
+            return "PAYMENT_COMPLETED"
+        if state in {PaymentState.FAILED, PaymentState.REFUNDED, PaymentState.REJECTED}:
+            return "PAYMENT_FAILED"
+        return "PAYMENT_PROCESSING"
+
+    @staticmethod
+    def _failure_reason_for_payment(payment: Payment) -> str | None:
+        if payment.state not in {PaymentState.FAILED, PaymentState.REFUNDED, PaymentState.REJECTED}:
+            return None
+        for entry in reversed(payment.history):
+            if entry.to_state == PaymentState.FAILED and entry.reason:
+                return entry.reason
+        if payment.history:
+            return payment.history[-1].reason
+        return None
+
     def _publish_status(self, payment: Payment) -> None:
         if self._notifications is not None:
+            total = payment.amount + payment.fee
             self._notifications.publish(
-                "payment.processed",
+                self._event_name_for_state(payment.state),
                 {
+                    "event_id": str(uuid.uuid4()),
                     "payment_reference": payment.reference,
                     "customer_id": payment.customer_id,
                     "state": payment.state.value,
+                    "amount": str(payment.amount),
+                    "fee": str(payment.fee),
+                    "total": str(total),
+                    "failure_reason": self._failure_reason_for_payment(payment),
                 },
             )
 
@@ -171,6 +197,7 @@ class PaymentService:
             reason = biller_response.failure_reason or biller_response.result.value
             self._wallet.release_hold(payment.reference, reason)
             payment.move_to(PaymentState.FAILED, reason)
+            payment.move_to(PaymentState.REFUNDED, reason)
         else:
             payment.move_to(PaymentState.UNKNOWN, BillerResult.NO_ANSWER.value)
 
@@ -213,6 +240,7 @@ class PaymentService:
             reason = response.failure_reason or response.result.value
             self._wallet.release_hold(payment.reference, reason)
             payment.move_to(PaymentState.FAILED, reason)
+            payment.move_to(PaymentState.REFUNDED, reason)
 
         self._repository.save(payment)
         self._publish_status(payment)

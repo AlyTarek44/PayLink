@@ -9,8 +9,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.modules.accounts.wallet_service import WalletService
 from app.modules.audit.service import AuditService
-from app.modules.billers.types import BillerResponse, BillerResult
+from app.modules.billers.errors import BillerError
+from app.modules.billers.factory import BillerFactory
+from app.modules.billers.types import BillerRequest, BillerResponse, BillerResult, BillInquiry
+from app.modules.catalog.service import CatalogService
+from app.modules.fees.service import FeeService
 from app.modules.fraud.chain import default_fraud_chain
 from app.modules.payments.domain.payment import Payment
 from app.modules.payments.idempotency import InMemoryIdempotencyStore
@@ -89,16 +94,76 @@ class _NoopWallet(WalletPort):
 
 
 class _DefaultBiller(BillerGateway):
-    def inquire(self, inquiry) -> Decimal:
+    def inquire(self, inquiry: BillInquiry) -> Decimal:
         return Decimal("0.00")
 
-    def pay(self, request) -> BillerResponse:
+    def pay(self, request: BillerRequest) -> BillerResponse:
         return BillerResponse(
             result=BillerResult.CONFIRMED, biller_txn_id=request.payment_reference
         )
 
     def query_status(self, reference: str) -> BillerResponse:
         return BillerResponse(result=BillerResult.CONFIRMED, biller_txn_id=reference)
+
+
+class _CatalogTrackingWrapper(CatalogPort):
+    """Tracks the most recently looked-up service_code so biller dispatch knows the biller."""
+
+    def __init__(self, inner: CatalogPort) -> None:
+        self._inner = inner
+        self.last_service_code: str | None = None
+
+    def get_service(self, service_code: str) -> BillerService:
+        service = self._inner.get_service(service_code)
+        self.last_service_code = service_code
+        return service
+
+
+class _FactoryBillerGateway(BillerGateway):
+    """Resolves the biller adapter from BillerFactory using the catalog service's biller_code."""
+
+    def __init__(
+        self,
+        catalog_tracker: _CatalogTrackingWrapper,
+        *,
+        factory: BillerFactory | None = None,
+        fallback: BillerGateway | None = None,
+    ) -> None:
+        self._catalog_tracker = catalog_tracker
+        self._factory = factory
+        self._fallback = fallback if fallback is not None else _DefaultBiller()
+
+    def _adapter_for_current_service(self) -> BillerGateway | None:
+        service_code = self._catalog_tracker.last_service_code
+        if not service_code:
+            return None
+        service = self._catalog_tracker.get_service(service_code)
+        biller_code = getattr(service, "biller_code", None)
+        if not biller_code:
+            return None
+        factory = self._factory if self._factory is not None else BillerFactory()
+        try:
+            return factory.for_biller_code(str(biller_code))
+        except (BillerError, ValueError):
+            return None
+
+    def inquire(self, inquiry: BillInquiry) -> Decimal:
+        adapter = self._adapter_for_current_service()
+        if adapter is None:
+            return self._fallback.inquire(inquiry)
+        return adapter.inquire(inquiry)
+
+    def pay(self, request: BillerRequest) -> BillerResponse:
+        adapter = self._adapter_for_current_service()
+        if adapter is None:
+            return self._fallback.pay(request)
+        return adapter.pay(request)
+
+    def query_status(self, reference: str) -> BillerResponse:
+        adapter = self._adapter_for_current_service()
+        if adapter is None:
+            return self._fallback.query_status(reference)
+        return adapter.query_status(reference)
 
 
 def _payment_out(payment: Payment) -> PaymentOut:
@@ -120,16 +185,35 @@ def get_payment_service(
     biller: BillerGateway | None = None,
     notifications: NotificationPort | None = None,
 ) -> PaymentService:
-    repository = SqlPaymentRepository(db) if db is not None else InMemoryPaymentRepository()
-    idempotency = SqlIdempotencyStore(db) if db is not None else InMemoryIdempotencyStore()
+    if db is not None:
+        repository = SqlPaymentRepository(db)
+        idempotency = SqlIdempotencyStore(db)
+        base_catalog = catalog if catalog is not None else CatalogService(db)
+        catalog_tracker = _CatalogTrackingWrapper(base_catalog)
+        resolved_catalog: CatalogPort = catalog_tracker
+        resolved_fees: FeePort = (
+            fees if fees is not None else FeeService(db, service_lookup=CatalogService(db))
+        )
+        resolved_wallet: WalletPort = wallet if wallet is not None else WalletService(db)
+        resolved_biller: BillerGateway = (
+            biller if biller is not None else _FactoryBillerGateway(catalog_tracker)
+        )
+    else:
+        repository = InMemoryPaymentRepository()
+        idempotency = InMemoryIdempotencyStore()
+        resolved_catalog = catalog if catalog is not None else _DefaultCatalog()
+        resolved_fees = fees if fees is not None else _DefaultFees()
+        resolved_wallet = wallet if wallet is not None else _NoopWallet()
+        resolved_biller = biller if biller is not None else _DefaultBiller()
+
     return PaymentService(
         repository=repository,
         idempotency_store=idempotency,
         fraud_chain=default_fraud_chain(),
-        wallet=wallet or _NoopWallet(),
-        fees=fees or _DefaultFees(),
-        catalog=catalog or _DefaultCatalog(),
-        biller=biller or _DefaultBiller(),
+        wallet=resolved_wallet,
+        fees=resolved_fees,
+        catalog=resolved_catalog,
+        biller=resolved_biller,
         notifications=notifications,
     )
 
