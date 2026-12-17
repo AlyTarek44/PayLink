@@ -4,6 +4,29 @@ from decimal import Decimal
 from enum import Enum
 
 
+class RejectionReason(str, Enum):
+    ACCOUNT_BLOCKED = "ACCOUNT_BLOCKED"
+    BELOW_MINIMUM = "BELOW_MINIMUM"
+    ABOVE_MAXIMUM = "ABOVE_MAXIMUM"
+    DAILY_LIMIT_EXCEEDED = "DAILY_LIMIT_EXCEEDED"
+    VELOCITY_EXCEEDED = "VELOCITY_EXCEEDED"
+    INSUFFICIENT_FUNDS = "INSUFFICIENT_FUNDS"
+
+
+@dataclass(frozen=True, slots=True)
+class FraudContext:
+    customer_id: int
+    amount: Decimal
+    total: Decimal
+    is_blocked: bool
+    min_payment: Decimal
+    max_payment: Decimal
+    daily_limit: Decimal
+    spent_today: Decimal
+    recent_attempts: int
+    max_payments: int
+
+
 @dataclass(frozen=True, slots=True)
 class Hold:
     """Opaque wallet hold returned after reserving funds."""
