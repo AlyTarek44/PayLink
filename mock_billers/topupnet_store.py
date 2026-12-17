@@ -36,6 +36,10 @@ def get_topup(payment_reference: str) -> TopUpRecord | None:
     return _records.get(payment_reference)
 
 
+def all_topups() -> list[TopUpRecord]:
+    return list(_records.values())
+
+
 def create_topup(
     payment_reference: str,
     phone_number: str,
