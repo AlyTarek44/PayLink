@@ -16,6 +16,7 @@ DEFAULT_DELAY_MS = 200
 MAGIC_TIMEOUT_DELAY_MS = 12000
 
 DEFAULT_INQUIRY_AMOUNT_PIASTERS = 35000
+MAX_AMOUNT_PIASTERS = 1_000_000_000_000
 INACTIVE_METER = "999999999"
 MAGIC_REFUSE_METER = "000000422"
 MAGIC_TIMEOUT_METER = "000000012"
@@ -100,6 +101,22 @@ def _parse_json_object(raw_bytes: bytes) -> dict[str, object] | None:
     return data
 
 
+async def _parse_verified_json_request(
+    request: Request,
+    x_timestamp: str | None,
+    x_signature: str | None,
+) -> dict[str, object] | JSONResponse:
+    raw_bytes = await request.body()
+    auth_error = _verify_signature(raw_bytes, x_timestamp, x_signature)
+    if auth_error is not None:
+        return auth_error
+
+    data = _parse_json_object(raw_bytes)
+    if data is None:
+        return _error_response(422, "INVALID_REQUEST", "Request body must be a valid JSON object")
+    return data
+
+
 def _require_non_empty_str(data: dict[str, object], field_name: str) -> str | None:
     value = data.get(field_name)
     if not isinstance(value, str) or not value.strip():
@@ -118,22 +135,29 @@ def _settled_payload(payment: ElectroCoPayment) -> dict[str, object]:
     }
 
 
-def _post_rejected_payload(payment: ElectroCoPayment) -> dict[str, str]:
+def _rejected_payload(payment: ElectroCoPayment, message: str) -> dict[str, str]:
     return {
         "outcome": "REJECTED",
         "external_ref": payment.reference,
         "error_code": payment.error_code or "BILL_ALREADY_PAID",
-        "message": f"Invoice for meter {payment.meter} has already been settled",
+        "message": message,
     }
 
 
-def _get_rejected_payload(payment: ElectroCoPayment) -> dict[str, str]:
-    return {
-        "outcome": "REJECTED",
-        "external_ref": payment.reference,
-        "error_code": payment.error_code or "BILL_ALREADY_PAID",
-        "message": "Payment was rejected by ElectroCo billing engine",
-    }
+async def _settle_if_processing(
+    payment: ElectroCoPayment,
+    *,
+    wait_until_ready: bool = False,
+) -> None:
+    if payment.status != "processing":
+        return
+    if wait_until_ready and payment.ready_at is not None:
+        now = datetime.now(UTC)
+        if now < payment.ready_at:
+            await asyncio.sleep((payment.ready_at - now).total_seconds())
+    payment.status = "confirmed"
+    if payment.confirmed_at is None:
+        payment.confirmed_at = datetime.now(UTC)
 
 
 @router.post("/bills/lookup")
@@ -143,14 +167,9 @@ async def lookup_bill(
     x_signature: str | None = Header(default=None),
     x_mock_delay_ms: str | None = Header(default=None),
 ) -> JSONResponse:
-    raw_bytes = await request.body()
-    auth_error = _verify_signature(raw_bytes, x_timestamp, x_signature)
-    if auth_error is not None:
-        return auth_error
-
-    data = _parse_json_object(raw_bytes)
-    if data is None:
-        return _error_response(422, "INVALID_REQUEST", "Request body must be a valid JSON object")
+    data = await _parse_verified_json_request(request, x_timestamp, x_signature)
+    if isinstance(data, JSONResponse):
+        return data
 
     meter_id = _require_non_empty_str(data, "meter_id")
     if meter_id is None:
@@ -185,14 +204,9 @@ async def create_transaction(
     x_mock_delay_ms: str | None = Header(default=None),
     x_mock_outcome: str | None = Header(default=None),
 ) -> JSONResponse:
-    raw_bytes = await request.body()
-    auth_error = _verify_signature(raw_bytes, x_timestamp, x_signature)
-    if auth_error is not None:
-        return auth_error
-
-    data = _parse_json_object(raw_bytes)
-    if data is None:
-        return _error_response(422, "INVALID_REQUEST", "Request body must be a valid JSON object")
+    data = await _parse_verified_json_request(request, x_timestamp, x_signature)
+    if isinstance(data, JSONResponse):
+        return data
 
     external_ref = _require_non_empty_str(data, "external_ref")
     meter_id = _require_non_empty_str(data, "meter_id")
@@ -204,24 +218,29 @@ async def create_transaction(
         )
 
     raw_amount = data["amount_piasters"]
-    if isinstance(raw_amount, bool) or not isinstance(raw_amount, int) or raw_amount <= 0:
+    if (
+        isinstance(raw_amount, bool)
+        or not isinstance(raw_amount, int)
+        or raw_amount <= 0
+        or raw_amount > MAX_AMOUNT_PIASTERS
+    ):
         return _error_response(
             422,
             "INVALID_AMOUNT",
-            "amount_piasters must be a positive integer",
+            f"amount_piasters must be a positive integer up to {MAX_AMOUNT_PIASTERS}",
         )
 
     existing = PAYMENTS.get(external_ref)
     if existing is not None:
         if existing.status == "refused":
-            return JSONResponse(status_code=422, content=_post_rejected_payload(existing))
-        if existing.status == "processing":
-            now = datetime.now(UTC)
-            if existing.ready_at is not None and now < existing.ready_at:
-                await asyncio.sleep((existing.ready_at - now).total_seconds())
-            existing.status = "confirmed"
-            if existing.confirmed_at is None:
-                existing.confirmed_at = datetime.now(UTC)
+            return JSONResponse(
+                status_code=422,
+                content=_rejected_payload(
+                    existing,
+                    f"Invoice for meter {existing.meter} has already been settled",
+                ),
+            )
+        await _settle_if_processing(existing, wait_until_ready=True)
         return JSONResponse(status_code=200, content=_settled_payload(existing))
 
     amount_egp = _piasters_to_egp(raw_amount)
@@ -241,7 +260,13 @@ async def create_transaction(
                 error_code="BILL_ALREADY_PAID",
             )
         )
-        return JSONResponse(status_code=422, content=_post_rejected_payload(refused_payment))
+        return JSONResponse(
+            status_code=422,
+            content=_rejected_payload(
+                refused_payment,
+                f"Invoice for meter {refused_payment.meter} has already been settled",
+            ),
+        )
 
     base_delay_ms = MAGIC_TIMEOUT_DELAY_MS if meter_id == MAGIC_TIMEOUT_METER else DEFAULT_DELAY_MS
     delay_ms = _resolve_delay_ms(x_mock_delay_ms, base_delay_ms)
@@ -262,8 +287,7 @@ async def create_transaction(
     if delay_ms > 0:
         await asyncio.sleep(delay_ms / 1000)
 
-    payment.status = "confirmed"
-    payment.confirmed_at = datetime.now(UTC)
+    await _settle_if_processing(payment)
     return JSONResponse(status_code=200, content=_settled_payload(payment))
 
 
@@ -304,7 +328,13 @@ async def get_transaction(
         )
 
     if payment.status == "refused":
-        return JSONResponse(status_code=200, content=_get_rejected_payload(payment))
+        return JSONResponse(
+            status_code=200,
+            content=_rejected_payload(
+                payment,
+                "Payment was rejected by ElectroCo billing engine",
+            ),
+        )
 
     if is_still_processing:
         return JSONResponse(
@@ -315,9 +345,5 @@ async def get_transaction(
             },
         )
 
-    if payment.status == "processing":
-        payment.status = "confirmed"
-        if payment.confirmed_at is None:
-            payment.confirmed_at = datetime.now(UTC)
-
+    await _settle_if_processing(payment)
     return JSONResponse(status_code=200, content=_settled_payload(payment))

@@ -161,7 +161,7 @@ def test_refused_via_header_and_magic_meter(client: TestClient) -> None:
     assert magic_refused.json()["outcome"] == "REJECTED"
 
 
-@pytest.mark.parametrize("bad_amount", [True, 350.0, "35000", 0, -100])
+@pytest.mark.parametrize("bad_amount", [True, 350.0, "35000", 0, -100, 1_000_000_000_001, 10**30])
 def test_invalid_amount_piasters_returns_422(client: TestClient, bad_amount: object) -> None:
     response = _post_signed(
         client,

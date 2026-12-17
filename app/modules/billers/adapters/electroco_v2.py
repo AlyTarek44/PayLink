@@ -3,7 +3,7 @@ import hmac
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 import httpx
 
@@ -21,7 +21,10 @@ def egp_to_piasters(amount_egp: Decimal) -> int:
 def piasters_to_egp(amount_piasters: int) -> Decimal:
     if isinstance(amount_piasters, bool) or not isinstance(amount_piasters, int):
         raise ValueError("amount_piasters must be an integer")
-    return (Decimal(amount_piasters) / Decimal("100")).quantize(Decimal("0.01"))
+    try:
+        return (Decimal(amount_piasters) / Decimal("100")).quantize(Decimal("0.01"))
+    except InvalidOperation as exc:
+        raise ValueError("amount_piasters exceeds Decimal precision") from exc
 
 
 def sign_request(secret: str, timestamp: str, raw_body: str) -> str:
@@ -56,6 +59,26 @@ def _parse_json_dict(response: httpx.Response) -> dict[str, object] | None:
     return data
 
 
+def _extract_error_fields(
+    data: dict[str, object] | None,
+    default_code: str,
+    default_message: str,
+) -> tuple[str, str]:
+    if data is None:
+        return default_code, default_message
+    error_code = str(data.get("error_code") or default_code)
+    message = str(data.get("message") or default_message)
+    return error_code, message
+
+
+def _confirmed_response(data: dict[str, object]) -> BillerResponse:
+    receipt_id = data.get("provider_receipt_id")
+    return BillerResponse(
+        result=BillerResult.CONFIRMED,
+        biller_txn_id=str(receipt_id) if receipt_id is not None else None,
+    )
+
+
 class ElectroCoV2Adapter(BillerAdapter):
     def __init__(
         self,
@@ -85,16 +108,20 @@ class ElectroCoV2Adapter(BillerAdapter):
             raise ValueError("clock must return a timezone-aware datetime")
         return now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    def _signed_headers(self, raw_body: str, *, include_content_type: bool) -> dict[str, str]:
+        timestamp = self._current_timestamp()
+        signature = sign_request(self._secret, timestamp, raw_body)
+        headers: dict[str, str] = {}
+        if include_content_type:
+            headers["Content-Type"] = "application/json"
+        headers["X-Timestamp"] = timestamp
+        headers["X-Signature"] = signature
+        return headers
+
     def _post_signed_json(self, path: str, payload: dict[str, object]) -> httpx.Response:
         # Serialize once so the exact sent bytes match the signed string.
         raw_body = json.dumps(payload, separators=(",", ":"))
-        timestamp = self._current_timestamp()
-        signature = sign_request(self._secret, timestamp, raw_body)
-        headers = {
-            "Content-Type": "application/json",
-            "X-Timestamp": timestamp,
-            "X-Signature": signature,
-        }
+        headers = self._signed_headers(raw_body, include_content_type=True)
         return self._client.post(
             f"{self._base_url}{path}",
             content=raw_body.encode("utf-8"),
@@ -103,17 +130,50 @@ class ElectroCoV2Adapter(BillerAdapter):
         )
 
     def _get_signed(self, path: str) -> httpx.Response:
-        timestamp = self._current_timestamp()
-        signature = sign_request(self._secret, timestamp, "")
-        headers = {
-            "X-Timestamp": timestamp,
-            "X-Signature": signature,
-        }
+        headers = self._signed_headers("", include_content_type=False)
         return self._client.get(
             f"{self._base_url}{path}",
             headers=headers,
             timeout=self._timeout_seconds,
         )
+
+    def _execute_response(
+        self,
+        call: Callable[[], httpx.Response],
+        *,
+        allow_non_json_statuses: frozenset[int] = frozenset(),
+    ) -> tuple[int, dict[str, object] | None] | BillerResponse:
+        try:
+            response = call()
+        except httpx.TimeoutException:
+            return BillerResponse(
+                result=BillerResult.NO_ANSWER,
+                error_code="BILLER_TIMEOUT",
+                failure_reason=self._timeout_message(),
+            )
+        except httpx.RequestError:
+            return BillerResponse(
+                result=BillerResult.NO_ANSWER,
+                error_code="BILLER_UNREACHABLE",
+                failure_reason="Could not connect to ElectroCo",
+            )
+
+        if response.status_code >= 500:
+            return BillerResponse(
+                result=BillerResult.NO_ANSWER,
+                error_code="INVALID_RESPONSE",
+                failure_reason=f"ElectroCo returned HTTP {response.status_code}",
+            )
+
+        data = _parse_json_dict(response)
+        if data is None and response.status_code not in allow_non_json_statuses:
+            return BillerResponse(
+                result=BillerResult.NO_ANSWER,
+                error_code="INVALID_RESPONSE",
+                failure_reason="ElectroCo returned invalid JSON",
+            )
+
+        return response.status_code, data
 
     def inquire(self, inquiry: BillInquiry) -> Decimal:
         meter_number = _extract_meter_number(inquiry.input_values)
@@ -140,10 +200,16 @@ class ElectroCoV2Adapter(BillerAdapter):
                 or raw_piasters < 0
             ):
                 raise BillerUnavailableError("ElectroCo returned invalid amount_piasters")
-            return piasters_to_egp(raw_piasters)
+            try:
+                return piasters_to_egp(raw_piasters)
+            except ValueError as exc:
+                raise BillerUnavailableError("ElectroCo returned invalid amount_piasters") from exc
 
-        error_code = str(data.get("error_code") or "INQUIRY_REJECTED")
-        message = str(data.get("message") or "ElectroCo rejected bill inquiry")
+        error_code, message = _extract_error_fields(
+            data,
+            "INQUIRY_REJECTED",
+            "ElectroCo rejected bill inquiry",
+        )
         raise BillerInquiryRejectedError(error_code=error_code, message=message)
 
     def pay(self, request: BillerRequest) -> BillerResponse:
@@ -153,29 +219,13 @@ class ElectroCoV2Adapter(BillerAdapter):
             "meter_id": meter_number,
             "amount_piasters": egp_to_piasters(request.amount),
         }
-        try:
-            response = self._post_signed_json("/electroco/v2/transactions", payload)
-        except httpx.TimeoutException:
-            return BillerResponse(
-                result=BillerResult.NO_ANSWER,
-                error_code="BILLER_TIMEOUT",
-                failure_reason=self._timeout_message(),
-            )
-        except httpx.RequestError:
-            return BillerResponse(
-                result=BillerResult.NO_ANSWER,
-                error_code="BILLER_UNREACHABLE",
-                failure_reason="Could not connect to ElectroCo",
-            )
+        result = self._execute_response(
+            lambda: self._post_signed_json("/electroco/v2/transactions", payload)
+        )
+        if isinstance(result, BillerResponse):
+            return result
 
-        if response.status_code >= 500:
-            return BillerResponse(
-                result=BillerResult.NO_ANSWER,
-                error_code="INVALID_RESPONSE",
-                failure_reason=f"ElectroCo returned HTTP {response.status_code}",
-            )
-
-        data = _parse_json_dict(response)
+        status_code, data = result
         if data is None:
             return BillerResponse(
                 result=BillerResult.NO_ANSWER,
@@ -183,9 +233,12 @@ class ElectroCoV2Adapter(BillerAdapter):
                 failure_reason="ElectroCo returned invalid JSON",
             )
 
-        if response.status_code == 401:
-            error_code = str(data.get("error_code") or "INVALID_SIGNATURE")
-            message = str(data.get("message") or "ElectroCo rejected request signature")
+        if status_code == 401:
+            error_code, message = _extract_error_fields(
+                data,
+                "INVALID_SIGNATURE",
+                "ElectroCo rejected request signature",
+            )
             return BillerResponse(
                 result=BillerResult.REFUSED,
                 error_code=error_code,
@@ -193,16 +246,15 @@ class ElectroCoV2Adapter(BillerAdapter):
             )
 
         outcome = data.get("outcome")
-        if response.status_code == 200 and outcome == "SETTLED":
-            receipt_id = data.get("provider_receipt_id")
-            return BillerResponse(
-                result=BillerResult.CONFIRMED,
-                biller_txn_id=str(receipt_id) if receipt_id is not None else None,
-            )
+        if status_code == 200 and outcome == "SETTLED":
+            return _confirmed_response(data)
 
-        if response.status_code == 422 and outcome == "REJECTED":
-            error_code = str(data.get("error_code") or "BILLER_REFUSED")
-            message = str(data.get("message") or "Payment refused by ElectroCo")
+        if status_code == 422 and outcome == "REJECTED":
+            error_code, message = _extract_error_fields(
+                data,
+                "BILLER_REFUSED",
+                "Payment refused by ElectroCo",
+            )
             return BillerResponse(
                 result=BillerResult.REFUSED,
                 error_code=error_code,
@@ -216,40 +268,20 @@ class ElectroCoV2Adapter(BillerAdapter):
         )
 
     def query_status(self, reference: str) -> BillerResponse:
-        try:
-            response = self._get_signed(f"/electroco/v2/transactions/{reference}")
-        except httpx.TimeoutException:
-            return BillerResponse(
-                result=BillerResult.NO_ANSWER,
-                error_code="BILLER_TIMEOUT",
-                failure_reason=self._timeout_message(),
-            )
-        except httpx.RequestError:
-            return BillerResponse(
-                result=BillerResult.NO_ANSWER,
-                error_code="BILLER_UNREACHABLE",
-                failure_reason="Could not connect to ElectroCo",
-            )
+        result = self._execute_response(
+            lambda: self._get_signed(f"/electroco/v2/transactions/{reference}"),
+            allow_non_json_statuses=frozenset({401, 404}),
+        )
+        if isinstance(result, BillerResponse):
+            return result
 
-        if response.status_code >= 500:
-            return BillerResponse(
-                result=BillerResult.NO_ANSWER,
-                error_code="INVALID_RESPONSE",
-                failure_reason=f"ElectroCo returned HTTP {response.status_code}",
-            )
-
-        if response.status_code == 401:
+        status_code, data = result
+        if status_code == 401:
             # Never return REFUSED on re-query for a signature error.
-            data = _parse_json_dict(response)
-            error_code = (
-                str(data["error_code"])
-                if data is not None and data.get("error_code")
-                else "INVALID_SIGNATURE"
-            )
-            message = (
-                str(data["message"])
-                if data is not None and data.get("message")
-                else "ElectroCo rejected request signature"
+            error_code, message = _extract_error_fields(
+                data,
+                "INVALID_SIGNATURE",
+                "ElectroCo rejected request signature",
             )
             return BillerResponse(
                 result=BillerResult.NO_ANSWER,
@@ -257,12 +289,11 @@ class ElectroCoV2Adapter(BillerAdapter):
                 failure_reason=message,
             )
 
-        if response.status_code == 404:
-            data = _parse_json_dict(response)
-            error_code = (
-                str(data["error_code"])
-                if data is not None and data.get("error_code")
-                else "PAYMENT_NOT_RECORDED"
+        if status_code == 404:
+            error_code, _ = _extract_error_fields(
+                data,
+                "PAYMENT_NOT_RECORDED",
+                f"No payment recorded for reference {reference}",
             )
             return BillerResponse(
                 result=BillerResult.NO_ANSWER,
@@ -270,7 +301,6 @@ class ElectroCoV2Adapter(BillerAdapter):
                 failure_reason=f"No payment recorded for reference {reference}",
             )
 
-        data = _parse_json_dict(response)
         if data is None:
             return BillerResponse(
                 result=BillerResult.NO_ANSWER,
@@ -279,16 +309,15 @@ class ElectroCoV2Adapter(BillerAdapter):
             )
 
         outcome = data.get("outcome")
-        if response.status_code == 200 and outcome == "SETTLED":
-            receipt_id = data.get("provider_receipt_id")
-            return BillerResponse(
-                result=BillerResult.CONFIRMED,
-                biller_txn_id=str(receipt_id) if receipt_id is not None else None,
-            )
+        if status_code == 200 and outcome == "SETTLED":
+            return _confirmed_response(data)
 
         if outcome == "REJECTED":
-            error_code = str(data.get("error_code") or "BILLER_REFUSED")
-            message = str(data.get("message") or "Payment refused by ElectroCo")
+            error_code, message = _extract_error_fields(
+                data,
+                "BILLER_REFUSED",
+                "Payment refused by ElectroCo",
+            )
             return BillerResponse(
                 result=BillerResult.REFUSED,
                 error_code=error_code,
@@ -303,7 +332,11 @@ class ElectroCoV2Adapter(BillerAdapter):
             )
 
         if outcome == "NOT_FOUND":
-            error_code = str(data.get("error_code") or "PAYMENT_NOT_RECORDED")
+            error_code, _ = _extract_error_fields(
+                data,
+                "PAYMENT_NOT_RECORDED",
+                f"No payment recorded for reference {reference}",
+            )
             return BillerResponse(
                 result=BillerResult.NO_ANSWER,
                 error_code=error_code,

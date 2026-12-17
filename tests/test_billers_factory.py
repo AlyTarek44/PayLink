@@ -109,3 +109,15 @@ def test_load_biller_settings_invalid_timeout_raises(
     monkeypatch.setenv("BILLER_TIMEOUT_SECONDS", bad_value)
     with pytest.raises(ValueError, match="BILLER_TIMEOUT_SECONDS"):
         load_biller_settings()
+
+
+def test_load_biller_settings_electroco_v2_secret_from_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ELECTROCO_V2_SECRET", raising=False)
+    default_settings = load_biller_settings()
+    assert default_settings.electroco_v2_secret == ""
+
+    monkeypatch.setenv("ELECTROCO_V2_SECRET", "  my-v2-secret  ")
+    custom_settings = load_biller_settings()
+    assert custom_settings.electroco_v2_secret == "my-v2-secret"

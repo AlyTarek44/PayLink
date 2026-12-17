@@ -257,3 +257,14 @@ def test_inquire_unavailable_on_error_and_missing_meter_number() -> None:
 
     with pytest.raises(ValueError, match="meter_number"):
         make_mock_adapter(valid_handler).inquire(BillInquiry(input_values={}))
+
+
+def test_inquire_huge_amount_raises_unavailable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"outcome": "OK", "amount_piasters": 10**30})
+
+    with pytest.raises(
+        BillerUnavailableError,
+        match="ElectroCo returned invalid amount_piasters",
+    ):
+        make_mock_adapter(handler).inquire(BillInquiry(input_values={"meter_number": "123456789"}))
