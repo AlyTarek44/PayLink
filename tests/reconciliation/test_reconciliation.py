@@ -48,7 +48,9 @@ def session():
     CatalogService(db).add_biller(
         code="ELECTROCO",
         name="ElectroCo",
-        services=[{"name": "Bill", "category": "ELECTRICITY", "min_amount": "1", "max_amount": "9"}],
+        services=[
+            {"name": "Bill", "category": "ELECTRICITY", "min_amount": "1", "max_amount": "9"}
+        ],
     )
     db.commit()
     try:

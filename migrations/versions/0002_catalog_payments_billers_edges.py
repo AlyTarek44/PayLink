@@ -289,15 +289,15 @@ def upgrade() -> None:
         c1,
         c2,
         c3,
+        # The reference is always known (from PayLink's payment or from the settlement row);
+        # payment_id is filled only when the payment row was resolved.
+        sa.Column("payment_reference", sa.String(64), nullable=False),
         sa.Column("difference_type", sa.String(30), nullable=False),
         sa.Column("reviewed", sa.Boolean(), nullable=False, server_default=sa.false()),
+        sa.Column("reviewed_by", sa.String(255), nullable=True),
         f1,
         f2,
         f3,
-        sa.CheckConstraint(
-            "payment_id IS NOT NULL OR settlement_record_id IS NOT NULL",
-            name="ck_difference_has_target",
-        ),
     )
 
     # --- Foreign keys that revision 0001 could not create yet -------------------------
