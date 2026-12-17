@@ -12,6 +12,7 @@ class BillerSettings:
     topupnet_base_url: str = "http://mock-billers:8001"
     topupnet_callback_url: str = "http://api:8000/api/v1/callbacks/topupnet"
     retry_delays_seconds: tuple[int, ...] = (60, 300, 900)
+    electroco_v2_secret: str = ""
 
 
 def _parse_retry_delays(raw_value: str) -> tuple[int, ...]:
@@ -55,6 +56,7 @@ def load_biller_settings() -> BillerSettings:
 
     electroco_base_url = os.getenv("ELECTROCO_BASE_URL", "http://mock-billers:8001").strip()
     electroco_api_version = os.getenv("ELECTROCO_API_VERSION", "v1").strip().lower()
+    electroco_v2_secret = os.getenv("ELECTROCO_V2_SECRET", "").strip()
     aquaco_base_url = os.getenv("AQUACO_BASE_URL", "http://mock-billers:8001").strip()
     topupnet_base_url = os.getenv("TOPUPNET_BASE_URL", "http://mock-billers:8001").strip()
     topupnet_callback_url = os.getenv(
@@ -72,4 +74,5 @@ def load_biller_settings() -> BillerSettings:
         topupnet_base_url=topupnet_base_url,
         topupnet_callback_url=topupnet_callback_url,
         retry_delays_seconds=retry_delays_seconds,
+        electroco_v2_secret=electroco_v2_secret,
     )
