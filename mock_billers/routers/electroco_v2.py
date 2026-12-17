@@ -243,9 +243,7 @@ async def create_transaction(
         )
         return JSONResponse(status_code=422, content=_post_rejected_payload(refused_payment))
 
-    base_delay_ms = (
-        MAGIC_TIMEOUT_DELAY_MS if meter_id == MAGIC_TIMEOUT_METER else DEFAULT_DELAY_MS
-    )
+    base_delay_ms = MAGIC_TIMEOUT_DELAY_MS if meter_id == MAGIC_TIMEOUT_METER else DEFAULT_DELAY_MS
     delay_ms = _resolve_delay_ms(x_mock_delay_ms, base_delay_ms)
 
     now = datetime.now(UTC)
