@@ -20,6 +20,8 @@ from app.modules.catalog.models import Biller
 from app.modules.notifications.models import PUSH, SMS
 from app.modules.notifications.providers import ChannelProvider, LoggingProvider
 from app.modules.notifications.service import CHANNELS_BY_EVENT, NotificationService
+from app.modules.payments.api import get_payment_service
+from app.modules.reconciliation.payment_resolver import PaymentServiceResolver
 from app.modules.reconciliation.service import ReconciliationService
 from app.modules.reconciliation.sql_gateway import SqlPaymentGateway
 
@@ -88,9 +90,11 @@ class ReconciliationWorker:
             if biller is None:
                 log.error("Settlement event for unknown biller %s dropped", payload["biller_code"])
                 return
-            gateway = SqlPaymentGateway(session)
+            resolver = PaymentServiceResolver(get_payment_service(session))
             try:
-                ReconciliationService(session, payments=gateway, resolver=gateway).reconcile(
+                ReconciliationService(
+                    session, payments=SqlPaymentGateway(session), resolver=resolver
+                ).reconcile(
                     biller_id=biller.id,
                     business_date=date.fromisoformat(payload["business_date"]),
                     csv_text=payload["csv"],

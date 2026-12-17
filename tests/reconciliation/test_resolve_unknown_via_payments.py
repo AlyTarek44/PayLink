@@ -11,6 +11,7 @@ from decimal import Decimal
 import pytest
 
 from app.core.database import Base, create_db_engine, create_session_factory
+from app.core.seed import seed_money_config
 from app.modules.accounts.accounts_service import AccountsService
 from app.modules.accounts.models import TopUpMethod
 from app.modules.accounts.wallet_service import WalletService
@@ -27,6 +28,7 @@ def world():
     engine = create_db_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     session = create_session_factory(engine)()
+    seed_money_config(session)
     customer = AccountsService(session).register_customer(name="Sara", phone="01012345678")
     WalletService(session).top_up(
         account_id=customer.id, amount=Decimal("500.00"), method=TopUpMethod.SIMULATED_CARD
@@ -100,3 +102,13 @@ def test_unknown_reference_is_ignored_not_an_error(world):
     PaymentServiceResolver(service).resolve_unknown("PAY-2026-NOPE", completed=True)
 
     assert _balance(session, customer) == (Decimal("147.50"), Decimal("352.50"))
+
+
+def test_payment_that_cannot_be_resolved_stays_unknown_and_does_not_stop_the_import(world):
+    session, service, customer = world
+    WalletService(session).release_hold("PAY-2026-000009", "support released it by hand")
+    session.commit()
+
+    PaymentServiceResolver(service).resolve_unknown("PAY-2026-000009", completed=True)  # no raise
+
+    assert service._repository.get_by_reference("PAY-2026-000009").state.value == "Unknown"

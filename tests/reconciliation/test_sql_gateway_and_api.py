@@ -53,7 +53,7 @@ def factory(tmp_path):
             )
         rows = [
             (1, "PAY-2026-000005", 1, "200.00", "Failed"),
-            (2, "PAY-2026-000006", 1, "50.00", "Unknown"),
+            (2, "PAY-2026-000006", 1, "50.00", "Completed"),
             (3, "PAY-2026-000007", 2, "70.00", "Completed"),
         ]
         for pid, ref, sid, amount, state in rows:
@@ -82,19 +82,6 @@ def test_gateway_other_day_is_empty(factory):
         assert SqlPaymentGateway(session).payments_for(1, date(2026, 12, 11)) == []
 
 
-def test_resolve_unknown_updates_state_and_writes_history(factory):
-    with factory() as session:
-        SqlPaymentGateway(session).resolve_unknown("PAY-2026-000006", completed=True)
-        session.commit()
-        state = session.execute(text("SELECT state FROM payment WHERE id = 2")).scalar_one()
-        history = session.execute(
-            text("SELECT from_state, to_state FROM payment_state_change WHERE payment_id = 2")
-        ).all()
-
-    assert state == "Completed"
-    assert [tuple(h) for h in history] == [("Unknown", "Completed")]
-
-
 def test_api_import_flags_hard_case_7_and_support_can_mark_reviewed(factory):
     def _db():
         with factory() as session:
@@ -112,6 +99,7 @@ def test_api_import_flags_hard_case_7_and_support_can_mark_reviewed(factory):
         flagged = [d for d in report["differences"] if d["type"] == "FAILED_BUT_IN_FILE"]
         assert [d["payment_reference"] for d in flagged] == ["PAY-2026-000005"]
         assert flagged[0]["reviewed"] is False
+        assert report["resolved_unknown"] == 0
 
         reviewed = client.post(
             f"/api/v1/admin/reconciliation/differences/{flagged[0]['id']}/review",
@@ -121,8 +109,11 @@ def test_api_import_flags_hard_case_7_and_support_can_mark_reviewed(factory):
 
         fetched = client.get(f"/api/v1/admin/reconciliation/reports/{report['id']}").json()
         assert fetched["differences"][0]["reviewed_by"] == "support:3"
-        # PAY-2026-000006 was Unknown and absent from the file -> resolved to Failed.
-        assert report["resolved_unknown"] == 1
+        assert [
+            d["payment_reference"]
+            for d in report["differences"]
+            if d["type"] == "COMPLETED_BUT_MISSING"
+        ] == ["PAY-2026-000006"]
         assert (
             client.post(
                 "/api/v1/admin/reconciliation/settlements",

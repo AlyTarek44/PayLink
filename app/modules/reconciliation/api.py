@@ -12,7 +12,9 @@ from app.core.database import get_db
 from app.core.errors import NotFoundError
 from app.modules.audit.service import AuditService
 from app.modules.catalog.models import Biller
+from app.modules.payments.api import get_payment_service
 from app.modules.reconciliation.models import ReconciliationDifference, ReconciliationReport
+from app.modules.reconciliation.payment_resolver import PaymentServiceResolver
 from app.modules.reconciliation.service import ReconciliationService
 from app.modules.reconciliation.sql_gateway import SqlPaymentGateway
 
@@ -56,7 +58,7 @@ def _report(db: Session, report: ReconciliationReport, resolved: int = 0) -> dic
     }
 
 
-class _CountingGateway(SqlPaymentGateway):
+class _CountingResolver(PaymentServiceResolver):
     """Counts how many Unknown payments the file resolved, for the response."""
 
     resolved = 0
@@ -71,8 +73,8 @@ def import_settlement(payload: ImportSettlementRequest, db: DbSession):
     biller = db.scalar(select(Biller).where(Biller.code == payload.biller_code.upper()))
     if biller is None:
         raise NotFoundError(f"Unknown biller {payload.biller_code!r}", code="BILLER_NOT_FOUND")
-    gateway = _CountingGateway(db)
-    report = ReconciliationService(db, payments=gateway, resolver=gateway).reconcile(
+    resolver = _CountingResolver(get_payment_service(db))
+    report = ReconciliationService(db, payments=SqlPaymentGateway(db), resolver=resolver).reconcile(
         biller_id=biller.id, business_date=payload.business_date, csv_text=payload.csv
     )
     AuditService(db).record(
@@ -82,7 +84,7 @@ def import_settlement(payload: ImportSettlementRequest, db: DbSession):
         target_reference=f"RECON-{biller.code}-{payload.business_date.isoformat()}",
     )
     db.commit()
-    return _report(db, report, gateway.resolved)
+    return _report(db, report, resolver.resolved)
 
 
 @router.get("/reports/{report_id}")

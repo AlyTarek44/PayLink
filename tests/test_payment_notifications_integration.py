@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from app.broker.factory import build_event_publisher
 from app.core.database import Base, create_db_engine, create_session_factory
+from app.core.seed import seed_money_config
 from app.modules.accounts.accounts_service import AccountsService
 from app.modules.accounts.models import TopUpMethod
 from app.modules.accounts.wallet_service import WalletService
@@ -40,6 +41,8 @@ def session():
     engine = create_db_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     db = create_session_factory(engine)()
+    seed_money_config(db)
+    db.commit()
     try:
         yield db
     finally:

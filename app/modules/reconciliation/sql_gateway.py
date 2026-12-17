@@ -1,9 +1,7 @@
-"""SQL adapter: reads the ``payment`` table and resolves Unknown payments.
+"""SQL adapter: read-only view of the ``payment`` table for Reconciliation.
 
-Reconciliation must not import Payments' code (Person B owns it), so it talks to the table
-through two small ports. ``resolve_unknown`` keeps the payment history consistent by writing a
-``payment_state_change`` row; Person B can later replace this adapter with a call into
-``PaymentService`` without touching ReconciliationService.
+Changing a payment (Unknown -> Completed/Failed) is never done here: that goes through
+``PaymentServiceResolver``, because only PaymentService may move money and state.
 """
 
 from datetime import date, datetime, time, timedelta, timezone
@@ -12,7 +10,6 @@ from decimal import Decimal
 from sqlalchemy import DateTime, bindparam, text
 from sqlalchemy.orm import Session
 
-from app.core.database import utc_now
 from app.modules.reconciliation.ports import PaymentSummary
 
 _PAYMENTS_FOR_DAY = text(
@@ -48,27 +45,3 @@ class SqlPaymentGateway:
             )
             for row in rows
         ]
-
-    def resolve_unknown(self, reference: str, completed: bool) -> None:
-        new_state = "Completed" if completed else "Failed"
-        row = self._session.execute(
-            text("SELECT id, state FROM payment WHERE reference = :ref"), {"ref": reference}
-        ).one_or_none()
-        if row is None or row.state != "Unknown":
-            return  # already resolved elsewhere; never overwrite another state
-        self._session.execute(
-            text("UPDATE payment SET state = :state WHERE id = :id"),
-            {"state": new_state, "id": row.id},
-        )
-        reason = (
-            "Reconciliation: settlement file confirms the payment"
-            if completed
-            else "Reconciliation: settlement file does not list the payment"
-        )
-        self._session.execute(
-            text(
-                "INSERT INTO payment_state_change (payment_id, from_state, to_state, reason, "
-                "changed_at) VALUES (:id, 'Unknown', :state, :reason, :at)"
-            ).bindparams(bindparam("at", type_=DateTime(timezone=True))),
-            {"id": row.id, "state": new_state, "reason": reason, "at": utc_now()},
-        )
