@@ -31,6 +31,31 @@ class BillerService:
     max_amount: Decimal
 
 
+@dataclass(frozen=True, slots=True)
+class InputFieldView:
+    name: str
+    field_type: str
+    required: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceView:
+    id: int
+    name: str
+    category: str
+    min_amount: Decimal
+    max_amount: Decimal
+    input_fields: tuple[InputFieldView, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class BillerView:
+    id: int
+    code: str
+    name: str
+    services: tuple[ServiceView, ...]
+
+
 def _money(value: object, field: str) -> Decimal:
     """Parse an amount given as str/Decimal/int. Floats are rejected on purpose."""
     if isinstance(value, float) or isinstance(value, bool):
@@ -101,26 +126,20 @@ class CatalogService:
         return service
 
     # ---- customer browsing ------------------------------------------------------------
-    def list_active_billers(self) -> list[Biller]:
-        """Active billers; each one's ``services`` holds only its active services."""
+    def list_active_billers(self) -> list[BillerView]:
+        """Active billers with only their active services, as read-only views."""
         billers = self._session.scalars(
             select(Biller)
             .where(Biller.status == ACTIVE)
             .options(selectinload(Biller.services).selectinload(BillerServiceRow.input_fields))
             .order_by(Biller.name)
         ).all()
-        result = []
+        views = []
         for biller in billers:
-            self._session.expunge(biller) if False else None
-            active = [s for s in biller.services if s.status == ACTIVE]
-            if active:
-                view = Biller(
-                    id=biller.id, code=biller.code, name=biller.name, status=biller.status
-                )
-                # Detached copy so hiding disabled services never deletes them (cascade).
-                view.__dict__["services"] = active
-                result.append(view)
-        return result
+            services = tuple(self._service_view(s) for s in biller.services if s.status == ACTIVE)
+            if services:
+                views.append(BillerView(biller.id, biller.code, biller.name, services))
+        return views
 
     # ---- ports ------------------------------------------------------------------------
     def get_service(self, service_code: str) -> BillerService:
@@ -162,6 +181,20 @@ class CatalogService:
                 )
             )
         return service
+
+    @staticmethod
+    def _service_view(service: BillerServiceRow) -> ServiceView:
+        fields = tuple(
+            InputFieldView(f.name, f.field_type, f.required) for f in service.input_fields
+        )
+        return ServiceView(
+            service.id,
+            service.name,
+            service.category,
+            service.min_amount,
+            service.max_amount,
+            fields,
+        )
 
     @staticmethod
     def _check_limits(low: Decimal, high: Decimal) -> None:
