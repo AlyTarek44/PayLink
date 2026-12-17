@@ -11,6 +11,7 @@ from app.modules.audit.api import router as audit_router
 from app.modules.catalog.api import admin_router as catalog_admin_router  # Person D
 from app.modules.catalog.api import public_router as catalog_router  # Person D
 from app.modules.fees.api import router as fees_router
+from app.modules.reconciliation.api import router as reconciliation_router  # Person D
 
 app = FastAPI(title="PayLink", version="0.2.0")
 
@@ -29,6 +30,7 @@ app.include_router(fees_router)
 app.include_router(audit_router)
 app.include_router(catalog_admin_router)  # Person D
 app.include_router(catalog_router)  # Person D
+app.include_router(reconciliation_router)  # Person D
 
 
 @app.get("/health")

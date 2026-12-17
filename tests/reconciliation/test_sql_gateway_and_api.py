@@ -46,7 +46,8 @@ def factory(tmp_path):
         for sid, bid in ((1, 1), (2, 2)):
             conn.execute(
                 text(
-                    "INSERT INTO biller_service (id, biller_id, name, category, min_amount, max_amount, status) "
+                    "INSERT INTO biller_service (id, biller_id, name, category, min_amount, "
+                    "max_amount, status) "
                     f"VALUES ({sid},{bid},'S','WATER',1,9999,'ACTIVE')"
                 )
             )
@@ -58,7 +59,8 @@ def factory(tmp_path):
         for pid, ref, sid, amount, state in rows:
             conn.execute(
                 text(
-                    "INSERT INTO payment (id, reference, customer_id, service_id, amount, fee, state, created_at) "
+                    "INSERT INTO payment (id, reference, customer_id, service_id, amount, fee, "
+                    "state, created_at) "
                     f"VALUES ({pid},'{ref}',1,{sid},{amount},2.50,'{state}','2026-12-10 09:00:00')"
                 )
             )
