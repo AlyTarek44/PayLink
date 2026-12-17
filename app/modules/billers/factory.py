@@ -3,6 +3,7 @@ from collections.abc import Callable
 from app.modules.billers.adapters.aquaco import AquaCoAdapter
 from app.modules.billers.adapters.base import BillerAdapter
 from app.modules.billers.adapters.electroco import ElectroCoAdapter
+from app.modules.billers.adapters.electroco_v2 import ElectroCoV2Adapter
 from app.modules.billers.adapters.topupnet import TopUpNetAdapter
 from app.modules.billers.config import BillerSettings, load_biller_settings
 from app.modules.billers.errors import (
@@ -14,13 +15,21 @@ AdapterBuilder = Callable[[BillerSettings], BillerAdapter]
 
 
 def _build_electroco_adapter(settings: BillerSettings) -> BillerAdapter:
-    if settings.electroco_api_version != "v1":
-        raise UnsupportedBillerVersionError(
-            f"Unsupported ElectroCo API version: {settings.electroco_api_version}"
+    if settings.electroco_api_version == "v1":
+        return ElectroCoAdapter(
+            base_url=settings.electroco_base_url,
+            timeout_seconds=settings.timeout_seconds,
         )
-    return ElectroCoAdapter(
-        base_url=settings.electroco_base_url,
-        timeout_seconds=settings.timeout_seconds,
+    if settings.electroco_api_version == "v2":
+        if not settings.electroco_v2_secret:
+            raise ValueError("ELECTROCO_V2_SECRET must be set when ELECTROCO_API_VERSION=v2")
+        return ElectroCoV2Adapter(
+            base_url=settings.electroco_base_url,
+            timeout_seconds=settings.timeout_seconds,
+            secret=settings.electroco_v2_secret,
+        )
+    raise UnsupportedBillerVersionError(
+        f"Unsupported ElectroCo API version: {settings.electroco_api_version}"
     )
 
 

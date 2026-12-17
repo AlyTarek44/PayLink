@@ -5,6 +5,7 @@ import pytest
 from app.modules.billers.adapters.aquaco import AquaCoAdapter
 from app.modules.billers.adapters.base import BillerAdapter
 from app.modules.billers.adapters.electroco import ElectroCoAdapter
+from app.modules.billers.adapters.electroco_v2 import ElectroCoV2Adapter
 from app.modules.billers.config import BillerSettings, load_biller_settings
 from app.modules.billers.errors import UnknownBillerError, UnsupportedBillerVersionError
 from app.modules.billers.factory import BillerFactory
@@ -55,11 +56,35 @@ def test_factory_register_adds_new_biller_code() -> None:
     assert isinstance(adapter, DummyWaterAdapter)
 
 
-def test_factory_unsupported_electroco_version_raises() -> None:
+def test_factory_returns_electroco_v2_adapter() -> None:
     settings = BillerSettings(
         timeout_seconds=10.0,
         electroco_base_url="http://mock-billers:8001",
         electroco_api_version="v2",
+        electroco_v2_secret="test-secret",
+    )
+    factory = BillerFactory(settings=settings)
+    adapter = factory.for_biller_code("ELECTROCO")
+    assert isinstance(adapter, ElectroCoV2Adapter)
+
+
+def test_factory_electroco_v2_requires_secret() -> None:
+    settings = BillerSettings(
+        timeout_seconds=10.0,
+        electroco_base_url="http://mock-billers:8001",
+        electroco_api_version="v2",
+        electroco_v2_secret="",
+    )
+    factory = BillerFactory(settings=settings)
+    with pytest.raises(ValueError, match="ELECTROCO_V2_SECRET"):
+        factory.for_biller_code("ELECTROCO")
+
+
+def test_factory_unsupported_electroco_version_raises() -> None:
+    settings = BillerSettings(
+        timeout_seconds=10.0,
+        electroco_base_url="http://mock-billers:8001",
+        electroco_api_version="v3",
     )
     factory = BillerFactory(settings=settings)
     with pytest.raises(UnsupportedBillerVersionError):
@@ -84,3 +109,15 @@ def test_load_biller_settings_invalid_timeout_raises(
     monkeypatch.setenv("BILLER_TIMEOUT_SECONDS", bad_value)
     with pytest.raises(ValueError, match="BILLER_TIMEOUT_SECONDS"):
         load_biller_settings()
+
+
+def test_load_biller_settings_electroco_v2_secret_from_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ELECTROCO_V2_SECRET", raising=False)
+    default_settings = load_biller_settings()
+    assert default_settings.electroco_v2_secret == ""
+
+    monkeypatch.setenv("ELECTROCO_V2_SECRET", "  my-v2-secret  ")
+    custom_settings = load_biller_settings()
+    assert custom_settings.electroco_v2_secret == "my-v2-secret"
