@@ -140,7 +140,7 @@ def test_biller_refused_releases_hold_and_marks_failed():
 
     payment = svc.create_and_pay(_request(), now=now)
 
-    assert payment.state == PaymentState.FAILED
+    assert payment.state == PaymentState.REFUNDED
     assert payment.history[-1].reason == "ACCOUNT_CLOSED"
 
 

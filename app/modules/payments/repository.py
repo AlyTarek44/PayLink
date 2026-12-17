@@ -46,7 +46,11 @@ class InMemoryPaymentRepository:
         for payment in self._payments.values():
             if payment.customer_id != customer_id:
                 continue
-            if payment.state in {PaymentState.COMPLETED, PaymentState.HELD, PaymentState.UNKNOWN}:
+            if payment.state in {
+                PaymentState.COMPLETED,
+                PaymentState.FUNDS_HELD,
+                PaymentState.UNKNOWN,
+            }:
                 total += payment.amount
         return total
 

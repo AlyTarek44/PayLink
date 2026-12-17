@@ -7,7 +7,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base, get_db
+from app.core.seed import seed_money_config
 from app.main import app
+from app.modules.accounts.models import Account, AccountStatus, AccountType, TopUpMethod, Wallet
+from app.modules.accounts.wallet_service import WalletService
+from app.modules.billers.types import BillerResult
+from app.modules.catalog.service import CatalogService
 from app.modules.payments.domain.payment import Payment, PaymentState
 from app.modules.payments.sql_repository import SqlIdempotencyStore, SqlPaymentRepository
 
@@ -21,7 +26,60 @@ def _session() -> Session:
     )
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, class_=Session)
-    return factory()
+    db = factory()
+    seed_money_config(db)
+    return db
+
+
+def _seed_payment_fixture(
+    db: Session,
+    *,
+    customer_id: int = 7,
+    balance: Decimal = Decimal("1000.00"),
+) -> None:
+    account = Account(
+        id=customer_id,
+        account_type=AccountType.CUSTOMER.value,
+        name=f"Customer {customer_id}",
+        status=AccountStatus.ACTIVE.value,
+    )
+    db.add(account)
+    db.flush()
+    db.add(Wallet(account_id=account.id))
+    db.flush()
+
+    WalletService(db).top_up(
+        account_id=customer_id,
+        amount=balance,
+        method=TopUpMethod.SIMULATED_CARD,
+        who="test-setup",
+    )
+
+    CatalogService(db).add_biller(
+        code="AQUA_CO",
+        name="Aqua Co Water",
+        services=[
+            {
+                "name": "Water Bill",
+                "category": "WATER",
+                "min_amount": "1.00",
+                "max_amount": "100000.00",
+                "input_fields": [{"name": "account", "field_type": "string", "required": True}],
+            }
+        ],
+    )
+    db.commit()
+
+
+def _client_with_session(db: Session) -> TestClient:
+    def override_db():
+        try:
+            yield db
+        finally:
+            pass
+
+    app.dependency_overrides[get_db] = override_db
+    return TestClient(app)
 
 
 def test_sql_repository_and_idempotency_roundtrip():
@@ -53,16 +111,9 @@ def test_sql_repository_and_idempotency_roundtrip():
 
 def test_payments_api_create_and_fetch():
     db = _session()
-
-    def override_db():
-        try:
-            yield db
-        finally:
-            pass
-
-    app.dependency_overrides[get_db] = override_db
+    _seed_payment_fixture(db, customer_id=7, balance=Decimal("1000.00"))
     try:
-        client = TestClient(app)
+        client = _client_with_session(db)
         resp = client.post(
             "/api/v1/payments",
             json={
@@ -82,5 +133,88 @@ def test_payments_api_create_and_fetch():
         fetched = client.get("/api/v1/payments/PAY-API-1")
         assert fetched.status_code == 200
         assert fetched.json()["reference"] == "PAY-API-1"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_payments_api_404_for_missing_payment_and_biller_result():
+    db = _session()
+    try:
+        client = _client_with_session(db)
+
+        get_resp = client.get("/api/v1/payments/DOES-NOT-EXIST")
+        assert get_resp.status_code == 404
+
+        post_resp = client.post(
+            "/api/v1/payments/DOES-NOT-EXIST/biller-result",
+            json={"result": BillerResult.CONFIRMED.value},
+        )
+        assert post_resp.status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_payments_api_idempotency_conflict_returns_409():
+    db = _session()
+    _seed_payment_fixture(db, customer_id=7, balance=Decimal("1000.00"))
+    try:
+        client = _client_with_session(db)
+        first = client.post(
+            "/api/v1/payments",
+            json={
+                "idempotency_key": "shared-key-409",
+                "payment_reference": "PAY-409-A",
+                "customer_id": 7,
+                "service_code": "AQUA_CO",
+                "input_values": {"account": "1001"},
+                "amount": "100.00",
+            },
+        )
+        assert first.status_code == 201
+
+        conflict = client.post(
+            "/api/v1/payments",
+            json={
+                "idempotency_key": "shared-key-409",
+                "payment_reference": "PAY-409-B",
+                "customer_id": 7,
+                "service_code": "AQUA_CO",
+                "input_values": {"account": "1001"},
+                "amount": "250.00",
+            },
+        )
+        assert conflict.status_code == 409
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_payments_api_apply_biller_result_transitions_payment():
+    db = _session()
+    _seed_payment_fixture(db, customer_id=7, balance=Decimal("1000.00"))
+    WalletService(db).hold_funds(7, "PAY-RECON-1", Decimal("120.00"))
+    repo = SqlPaymentRepository(db)
+    payment = Payment(
+        reference="PAY-RECON-1",
+        customer_id=7,
+        amount=Decimal("120.00"),
+        fee=Decimal("0.00"),
+    )
+    payment.move_to(PaymentState.FUNDS_HELD, "Hold placed")
+    payment.move_to(PaymentState.SENT_TO_BILLER, "Sent")
+    payment.move_to(PaymentState.UNKNOWN, "NO_ANSWER")
+    repo.save(payment)
+    db.commit()
+
+    try:
+        client = _client_with_session(db)
+        resp = client.post(
+            "/api/v1/payments/PAY-RECON-1/biller-result",
+            json={
+                "result": BillerResult.CONFIRMED.value,
+                "biller_txn_id": "EXT-TXN-999",
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["state"] == "Completed"
     finally:
         app.dependency_overrides.clear()
