@@ -21,7 +21,7 @@ event bus running in docker compose. Payments (Person B) must not change: it cal
 | Survives a worker restart | No: events published while the process is down are lost | Yes: stream is persisted in Redis until acknowledged | Yes (durable queues) | Yes |
 | Delivery guarantee | Exactly once, but only while up | At least once (consumer groups, ack after success, reclaim stale) | At least once | At least once |
 | Fan-out to two consumers (notifications, reconciliation) | Yes | Yes: one consumer group each | Yes: needs exchanges and bindings | Yes |
-| Extra containers and memory | 0 | 1 (`redis:7-alpine`, ~10 MB idle) | 1 (~120 MB+, Erlang VM) | 1-2 (JVM, ZooKeeper or KRaft; several hundred MB) |
+| Extra containers and memory | 0 | 1 (`redis:7-alpine`, small; measured in `docs/memory-measurements.md`) | 1 (Erlang VM, heavier than Redis) | 1-2 (JVM, heaviest) |
 | Learning and code cost for this team | Lowest | Small: `XADD`, `XREADGROUP`, `XACK` (about 60 lines in `app/broker/bus.py`) | Medium | High |
 | Fits a laptop deployment | Yes | Yes | Yes | Heavy |
 

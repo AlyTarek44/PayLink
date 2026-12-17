@@ -6,7 +6,7 @@
 
 ## Context
 
-PayLink has eight modules (Accounts and Wallet, Fees, Audit, Payments, Fraud, Billers, Catalog,
+PayLink has nine modules (Accounts and Wallet, Fees, Audit, Payments, Fraud, Billers, Catalog,
 Notifications, Reconciliation) built by four people in three weeks. Payments touches money in
 several modules at once: reserve funds, call a biller, capture or release, record fee and
 commission, write audit. Brief NFR: no double charge and no negative balance; 100 payments per

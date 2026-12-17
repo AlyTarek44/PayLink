@@ -19,6 +19,19 @@ To stop and clean up:
 docker compose down -v
 ```
 
+## Deploy, Rollback and Broker
+
+The database is created and seeded automatically when the `api` container starts (Alembic, then `python -m scripts.bootstrap`).
+
+```bash
+scripts/deploy.sh            # build tag = git SHA, start the stack, check /health, roll back on failure
+scripts/rollback.sh          # return to the previous deployed tag (.deploy/previous_tag)
+EVENT_BUS=redis docker compose --profile broker up -d --build   # Notifications + Reconciliation through Redis Streams
+python scripts/load_test.py --scenario pay --rate 100 --seconds 60
+```
+
+On every push to `main` the CI `deploy` job runs `scripts/deploy.sh` on a self-hosted runner (the team laptop).
+
 ## Architecture & Modules
 
 PayLink is structured as a modular monolith with explicit port/adapter boundaries:
@@ -31,6 +44,10 @@ PayLink is structured as a modular monolith with explicit port/adapter boundarie
 | **Audit** | `app/modules/audit/` | Immutable `audit_record` on every money movement and admin action + NFR-5 compliance check |
 | **Payment Processing** | `app/modules/payments/` | Payment ports, DTOs, state machine, fraud chain, idempotency, orchestration |
 | **Biller Integration** | `app/modules/billers/` | Adapter + Factory patterns for ElectroCo, AquaCo, TopUpNet (callbacks + retries) |
+| **Catalog** | `app/modules/catalog/` | Billers, services and input fields; admin add/edit/disable; `get_service` for Payments |
+| **Notifications** | `app/modules/notifications/` | Observer publisher, SMS/push delivery, 3 retries then `UNDELIVERED` |
+| **Reconciliation** | `app/modules/reconciliation/` | Settlement CSV vs. PayLink payments; flags `FAILED_BUT_IN_FILE` and three other differences |
+| **Broker** | `app/broker/` | Redis Streams bus and the Notifications / Reconciliation workers (compose profile `broker`) |
 | **Mock Billers** | `mock_billers/` | Standalone FastAPI mock service with configurable failure/delay switches |
 
 ## Key Contracts & Documentation
@@ -40,6 +57,7 @@ PayLink is structured as a modular monolith with explicit port/adapter boundarie
 - [docs/contracts/payments.md](docs/contracts/payments.md) — Payment Engine & Fraud contract
 - [docs/contracts/billers.md](docs/contracts/billers.md) — Biller wire formats, callbacks, retries & settlement CSV
 - [docs/deployment-comparison.md](docs/deployment-comparison.md) — Local Compose vs. Cloud VM vs. Managed Containers
+- [docs/adr/](docs/adr/) — architecture decision records; [analysis](docs/analysis-performance-availability-modifiability.md)
 - [docs/prompt-log.md](docs/prompt-log.md) — AI prompt engineering log
 
 ## Running Tests & Linting Locally
