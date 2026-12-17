@@ -12,16 +12,26 @@ services:
 
   api:
     build: .
+    # The tag lets scripts/deploy.sh keep the previous version for rollback.
+    image: paylink-api:${PAYLINK_TAG:-latest}
     env_file: .env
     ports:
       - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
   mock-billers:
     build:
       context: .
       dockerfile: Dockerfile.mock-billers
+    image: paylink-mock-billers:${PAYLINK_TAG:-latest}
     ports:
       - "8001:8001"
     healthcheck:

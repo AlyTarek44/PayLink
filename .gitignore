@@ -30,3 +30,4 @@ htmlcov/
 
 # Docker overrides
 docker-compose.override.yml
+.deploy
