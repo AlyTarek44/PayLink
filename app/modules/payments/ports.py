@@ -2,7 +2,10 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Protocol
 
-from .types import BillerRequest, BillerResponse, BillerService, BillInquiry, Hold
+from app.modules.billers.types import BillerRequest, BillerResponse
+from app.modules.billers.types import BillInquiry as BillerGatewayInquiry
+
+from .types import BillerService, Hold
 
 
 class WalletPort(Protocol):
@@ -68,7 +71,7 @@ class NotificationPort(Protocol):
 class BillerGateway(Protocol):
     """Operations provided by a biller adapter."""
 
-    def inquire(self, inquiry: BillInquiry) -> Decimal:
+    def inquire(self, inquiry: BillerGatewayInquiry) -> Decimal:
         """Inquire about the amount due for a bill."""
         ...
 

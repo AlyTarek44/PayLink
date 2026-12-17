@@ -35,21 +35,6 @@ class Hold:
     amount: Decimal
 
 
-class BillerResult(Enum):
-    CONFIRMED = "confirmed"
-    REFUSED = "refused"
-    ACCEPTED = "accepted"
-    NO_ANSWER = "no_answer"
-
-
-@dataclass(frozen=True, slots=True)
-class BillerResponse:
-    result: BillerResult
-    biller_txn_id: str | None = None
-    error_code: str | None = None
-    failure_reason: str | None = None
-
-
 @dataclass(frozen=True, slots=True)
 class BillInquiry:
     id: int
@@ -60,12 +45,6 @@ class BillInquiry:
     fee: Decimal
     total: Decimal
     inquired_at: datetime
-
-
-@dataclass(frozen=True, slots=True)
-class BillerRequest:
-    payment_reference: str  # TODO: confirm with owner
-    amount: Decimal  # TODO: confirm with owner
 
 
 @dataclass(frozen=True, slots=True)
