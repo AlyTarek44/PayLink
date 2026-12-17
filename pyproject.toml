@@ -7,3 +7,12 @@ select = ["E", "F", "I", "B"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.coverage.run]
+source = ["app"]
+
+[tool.coverage.report]
+# The pipeline fails when line coverage drops below the 70% required by the brief.
+fail_under = 70
+show_missing = true
+skip_covered = true

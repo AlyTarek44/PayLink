@@ -12,16 +12,32 @@ services:
 
   api:
     build: .
+    # The tag lets scripts/deploy.sh keep the previous version for rollback.
+    image: paylink-api:${PAYLINK_TAG:-latest}
     env_file: .env
+    environment:
+      # inprocess (default) or redis; with redis start the "broker" profile (see README).
+      EVENT_BUS: ${EVENT_BUS:-inprocess}
+      REDIS_URL: redis://redis:6379/0
+      ELECTROCO_BASE_URL: ${ELECTROCO_BASE_URL:-http://mock-billers:8001}
+      AQUACO_BASE_URL: ${AQUACO_BASE_URL:-http://mock-billers:8001}
     ports:
       - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
   mock-billers:
     build:
       context: .
       dockerfile: Dockerfile.mock-billers
+    image: paylink-mock-billers:${PAYLINK_TAG:-latest}
     ports:
       - "8001:8001"
     healthcheck:
@@ -29,6 +45,43 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # ---- profile "broker": Notifications and Reconciliation as separate consumers -----------
+  redis:
+    profiles: ["broker"]
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  notifications-worker:
+    profiles: ["broker"]
+    image: paylink-api:${PAYLINK_TAG:-latest}
+    command: ["python", "-m", "app.broker.run", "notifications"]
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  reconciliation-worker:
+    profiles: ["broker"]
+    image: paylink-api:${PAYLINK_TAG:-latest}
+    command: ["python", "-m", "app.broker.run", "reconciliation"]
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
 volumes:
   pgdata:
