@@ -3,8 +3,12 @@ from collections.abc import Callable
 from app.modules.billers.adapters.aquaco import AquaCoAdapter
 from app.modules.billers.adapters.base import BillerAdapter
 from app.modules.billers.adapters.electroco import ElectroCoAdapter
+from app.modules.billers.adapters.topupnet import TopUpNetAdapter
 from app.modules.billers.config import BillerSettings, load_biller_settings
-from app.modules.billers.errors import UnknownBillerError, UnsupportedBillerVersionError
+from app.modules.billers.errors import (
+    UnknownBillerError,
+    UnsupportedBillerVersionError,
+)
 
 AdapterBuilder = Callable[[BillerSettings], BillerAdapter]
 
@@ -27,9 +31,18 @@ def _build_aquaco_adapter(settings: BillerSettings) -> BillerAdapter:
     )
 
 
+def _build_topupnet_adapter(settings: BillerSettings) -> BillerAdapter:
+    return TopUpNetAdapter(
+        base_url=settings.topupnet_base_url,
+        callback_url=settings.topupnet_callback_url,
+        timeout_seconds=settings.timeout_seconds,
+    )
+
+
 DEFAULT_REGISTRY: dict[str, AdapterBuilder] = {
     "ELECTROCO": _build_electroco_adapter,
     "AQUACO": _build_aquaco_adapter,
+    "TOPUPNET": _build_topupnet_adapter,
 }
 
 

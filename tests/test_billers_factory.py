@@ -34,6 +34,14 @@ def test_factory_returns_aquaco_adapter() -> None:
     assert isinstance(adapter, AquaCoAdapter)
 
 
+def test_factory_builds_topupnet_adapter() -> None:
+    from app.modules.billers.adapters.topupnet import TopUpNetAdapter
+    from app.modules.billers.factory import BillerFactory
+
+    adapter = BillerFactory().for_biller_code("TOPUPNET")
+    assert isinstance(adapter, TopUpNetAdapter)
+
+
 def test_factory_unknown_biller_code_raises() -> None:
     factory = BillerFactory()
     with pytest.raises(UnknownBillerError):
