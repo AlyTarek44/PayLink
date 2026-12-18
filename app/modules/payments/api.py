@@ -1,5 +1,6 @@
 """Payment REST endpoints."""
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Annotated
@@ -12,7 +13,12 @@ from app.broker.factory import build_event_publisher  # Person D: wires Notifica
 from app.core.database import get_db
 from app.modules.accounts.wallet_service import WalletService
 from app.modules.audit.service import AuditService
-from app.modules.billers.errors import BillerError
+from app.modules.billers.errors import (
+    BillerError,
+    BillerInquiryRejectedError,
+    BillerUnavailableError,
+    InquiryNotSupportedError,
+)
 from app.modules.billers.factory import BillerFactory
 from app.modules.billers.types import BillerRequest, BillerResponse, BillerResult, BillInquiry
 from app.modules.catalog.service import CatalogService
@@ -64,47 +70,37 @@ class PaymentOut(BaseModel):
     state: str
 
 
-class _DefaultCatalog(CatalogPort):
-    def get_service(self, service_code: str) -> BillerService:
-        return BillerService(service_id=1, service_code=service_code)
+class InquiryIn(BaseModel):
+    customer_id: int = Field(gt=0)
+    service_code: str = Field(min_length=1, max_length=64)
+    input_values: dict[str, str] = Field(default_factory=dict)
+    amount: Decimal = Field(gt=Decimal("0"))
 
 
-class _DefaultFees(FeePort):
-    def calculate_fee(self, service_id: int, amount: Decimal, at: datetime) -> Decimal:
-        return Decimal("0.00")
-
-    def calculate_commission(self, fee: Decimal) -> Decimal:
-        return Decimal("0.00")
-
-
-class _NoopWallet(WalletPort):
-    def hold_funds(self, customer_id: int, payment_reference: str, amount: Decimal) -> Hold:
-        return Hold(payment_reference=payment_reference, amount=amount)
-
-    def capture_hold(self, payment_reference: str) -> None:
-        return None
-
-    def release_hold(self, payment_reference: str, reason: str) -> None:
-        return None
-
-    def transfer_commission(self, payment_reference: str, agent_id: int, amount: Decimal) -> None:
-        return None
-
-    def credit_fee_income(self, payment_reference: str, amount: Decimal) -> None:
-        return None
+class InquiryOut(BaseModel):
+    service_code: str
+    service_id: int
+    amount_due: Decimal
+    fee: Decimal
+    total: Decimal
+    biller_amount: Decimal
 
 
-class _DefaultBiller(BillerGateway):
-    def inquire(self, inquiry: BillInquiry) -> Decimal:
-        return Decimal("0.00")
+class StateChangeOut(BaseModel):
+    from_state: str | None
+    to_state: str
+    reason: str
 
-    def pay(self, request: BillerRequest) -> BillerResponse:
-        return BillerResponse(
-            result=BillerResult.CONFIRMED, biller_txn_id=request.payment_reference
-        )
 
-    def query_status(self, reference: str) -> BillerResponse:
-        return BillerResponse(result=BillerResult.CONFIRMED, biller_txn_id=reference)
+class AgentPaymentIn(BaseModel):
+    idempotency_key: str = Field(min_length=1, max_length=64)
+    payment_reference: str = Field(min_length=1, max_length=64)
+    customer_id: int = Field(gt=0)
+    agent_id: int = Field(gt=0)
+    service_code: str = Field(min_length=1, max_length=64)
+    input_values: dict[str, str] = Field(default_factory=dict)
+    amount: Decimal = Field(gt=Decimal("0"))
+    who: str = Field(default="agent", min_length=1, max_length=255)
 
 
 class _CatalogTrackingWrapper(CatalogPort):
@@ -145,10 +141,15 @@ class _FactoryBillerGateway(BillerGateway):
         if not biller_code:
             return None
         factory = self._factory if self._factory is not None else BillerFactory()
-        try:
-            return factory.for_biller_code(str(biller_code))
-        except (BillerError, ValueError):
-            return None
+        code = str(biller_code)
+        compact = code.replace("_", "")
+        candidates = (code, code.lower(), compact, compact.lower())
+        for candidate in candidates:
+            try:
+                return factory.for_biller_code(candidate)
+            except (BillerError, ValueError):
+                continue
+        return None
 
     def inquire(self, inquiry: BillInquiry) -> Decimal:
         adapter = self._adapter_for_current_service()
@@ -182,6 +183,8 @@ def _payment_out(payment: Payment) -> PaymentOut:
 def get_payment_service(
     db: DbSession,
     *,
+    service_id: int | None = None,
+    agent_id: int | None = None,
     wallet: WalletPort | None = None,
     fees: FeePort | None = None,
     catalog: CatalogPort | None = None,
@@ -193,9 +196,10 @@ def get_payment_service(
         base_catalog = catalog if catalog is not None else CatalogService(db)
         catalog_tracker = _CatalogTrackingWrapper(base_catalog)
         # The payment is stored with the service it paid (Reconciliation groups by biller).
-        repository = SqlPaymentRepository(
-            db, service_id=lambda: catalog_tracker.last_service_id or 1
+        resolved_service_id: int | Callable[[], int] = (
+            service_id if service_id is not None else (lambda: catalog_tracker.last_service_id or 1)
         )
+        repository = SqlPaymentRepository(db, service_id=resolved_service_id, agent_id=agent_id)
         resolved_catalog: CatalogPort = catalog_tracker
         resolved_fees: FeePort = (
             fees if fees is not None else FeeService(db, service_lookup=CatalogService(db))
@@ -227,9 +231,118 @@ def get_payment_service(
     )
 
 
+class _DefaultCatalog(CatalogPort):
+    def get_service(self, service_code: str) -> BillerService:
+        return BillerService(service_id=1, service_code=service_code)
+
+
+class _DefaultFees(FeePort):
+    def calculate_fee(self, service_id: int, amount: Decimal, at: datetime) -> Decimal:
+        return Decimal("0.00")
+
+    def calculate_commission(self, fee: Decimal) -> Decimal:
+        return Decimal("0.00")
+
+
+class _NoopWallet(WalletPort):
+    def hold_funds(self, customer_id: int, payment_reference: str, amount: Decimal) -> Hold:
+        return Hold(payment_reference=payment_reference, amount=amount)
+
+    def capture_hold(self, payment_reference: str) -> None:
+        return None
+
+    def release_hold(self, payment_reference: str, reason: str) -> None:
+        return None
+
+    def transfer_commission(self, payment_reference: str, agent_id: int, amount: Decimal) -> None:
+        return None
+
+    def credit_fee_income(self, payment_reference: str, amount: Decimal) -> None:
+        return None
+
+
+class _DefaultBiller(BillerGateway):
+    def inquire(self, inquiry: BillInquiry) -> Decimal:
+        return Decimal("0.00")
+
+    def pay(self, request: BillerRequest) -> BillerResponse:
+        return BillerResponse(
+            result=BillerResult.NO_ANSWER,
+            failure_reason="BILLER_ADAPTER_MISSING",
+        )
+
+    def query_status(self, reference: str) -> BillerResponse:
+        return BillerResponse(
+            result=BillerResult.NO_ANSWER,
+            failure_reason="BILLER_ADAPTER_MISSING",
+        )
+
+
+def _resolve_account_policies(
+    db: Session,
+    customer_id: int,
+) -> tuple[bool, Decimal, Decimal, Decimal, int, int]:
+    from sqlalchemy import select
+
+    from app.modules.accounts.accounts_service import AccountsService
+    from app.modules.accounts.models import LimitPolicy, VelocityPolicy, VerificationLevel
+
+    is_blocked = False
+    min_payment = Decimal("1.00")
+    max_payment = Decimal("100000.00")
+    daily_limit = Decimal("250000.00")
+    max_payments = 10
+    velocity_window_seconds = 3600
+
+    try:
+        account = AccountsService(db).get_account(customer_id)
+        status_val = getattr(account, "status", "")
+        status_str = status_val.value if hasattr(status_val, "value") else str(status_val)
+        is_blocked = status_str.upper() in {"BLOCKED", "SUSPENDED", "FROZEN"}
+
+        level_val = getattr(account, "verification_level", VerificationLevel.BASIC.value)
+        level_str = level_val.value if hasattr(level_val, "value") else str(level_val)
+        limit_policy = db.scalar(
+            select(LimitPolicy).where(LimitPolicy.verification_level == level_str)
+        )
+        if limit_policy is not None:
+            min_payment = Decimal(str(limit_policy.min_payment))
+            max_payment = Decimal(str(limit_policy.max_payment))
+            daily_limit = Decimal(str(limit_policy.daily_limit))
+    except Exception:
+        pass
+
+    try:
+        velocity_policy = db.scalar(select(VelocityPolicy))
+        if velocity_policy is not None:
+            max_payments = int(velocity_policy.max_payments)
+            velocity_window_seconds = int(velocity_policy.window_seconds)
+    except Exception:
+        pass
+
+    return (
+        is_blocked,
+        min_payment,
+        max_payment,
+        daily_limit,
+        max_payments,
+        velocity_window_seconds,
+    )
+
+
 @router.post("", response_model=PaymentOut, status_code=status.HTTP_201_CREATED)
 def create_payment(payload: CreatePaymentIn, db: DbSession) -> PaymentOut:
-    service = get_payment_service(db)
+    service_id = 1
+    try:
+        svc_info = CatalogService(db).get_service(payload.service_code)
+        service_id = int(getattr(svc_info, "service_id", 1))
+    except Exception:
+        service_id = 1
+
+    service = get_payment_service(db, service_id=service_id, agent_id=payload.agent_id)
+    is_blocked, min_payment, max_payment, daily_limit, max_payments, velocity_window_seconds = (
+        _resolve_account_policies(db, payload.customer_id)
+    )
     payment = service.create_and_pay(
         PaymentRequest(
             idempotency_key=payload.idempotency_key,
@@ -238,6 +351,12 @@ def create_payment(payload: CreatePaymentIn, db: DbSession) -> PaymentOut:
             service_code=payload.service_code,
             input_values=payload.input_values,
             amount=payload.amount,
+            is_blocked=is_blocked,
+            min_payment=min_payment,
+            max_payment=max_payment,
+            daily_limit=daily_limit,
+            max_payments=max_payments,
+            velocity_window_seconds=velocity_window_seconds,
             agent_id=payload.agent_id,
         ),
         now=datetime.now(timezone.utc),
@@ -287,3 +406,74 @@ def apply_biller_result(
     )
     db.commit()
     return _payment_out(payment)
+
+
+@router.post("/inquiry", response_model=InquiryOut)
+def inquire_payment(payload: InquiryIn, db: DbSession) -> InquiryOut:
+    now = datetime.now(timezone.utc)
+    service = get_payment_service(db)
+    catalog_service = service._catalog.get_service(payload.service_code)
+    fee = service._fees.calculate_fee(catalog_service.service_id, payload.amount, now)
+    total = payload.amount + fee
+    inquiry = BillInquiry(
+        id=0,
+        customer_id=payload.customer_id,
+        service_id=catalog_service.service_id,
+        input_values=payload.input_values,
+        amount_due=payload.amount,
+        fee=fee,
+        total=total,
+        inquired_at=now,
+    )
+    try:
+        biller_amount = service._biller.inquire(inquiry)
+    except InquiryNotSupportedError as exc:
+        raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(exc)) from exc
+    except BillerInquiryRejectedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    except BillerUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    return InquiryOut(
+        service_code=payload.service_code,
+        service_id=catalog_service.service_id,
+        amount_due=payload.amount,
+        fee=fee,
+        total=total,
+        biller_amount=biller_amount,
+    )
+
+
+@router.get("/{payment_reference}/history", response_model=list[StateChangeOut])
+def get_payment_history(payment_reference: str, db: DbSession) -> list[StateChangeOut]:
+    payment = SqlPaymentRepository(db).get_by_reference(payment_reference)
+    if payment is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment not found")
+    return [
+        StateChangeOut(
+            from_state=item.from_state.value if item.from_state else None,
+            to_state=item.to_state.value,
+            reason=item.reason,
+        )
+        for item in payment.history
+    ]
+
+
+@router.post("/agent-pay", response_model=PaymentOut, status_code=status.HTTP_201_CREATED)
+def create_agent_payment(payload: AgentPaymentIn, db: DbSession) -> PaymentOut:
+    return create_payment(
+        CreatePaymentIn(
+            idempotency_key=payload.idempotency_key,
+            payment_reference=payload.payment_reference,
+            customer_id=payload.customer_id,
+            service_code=payload.service_code,
+            input_values=payload.input_values,
+            amount=payload.amount,
+            agent_id=payload.agent_id,
+            who=payload.who,
+        ),
+        db,
+    )

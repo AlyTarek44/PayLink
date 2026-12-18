@@ -49,9 +49,10 @@ class InMemoryPaymentRepository:
             if payment.state in {
                 PaymentState.COMPLETED,
                 PaymentState.FUNDS_HELD,
+                PaymentState.SENT_TO_BILLER,
                 PaymentState.UNKNOWN,
             }:
-                total += payment.amount
+                total += payment.amount + payment.fee
         return total
 
     def recent_attempts(self, customer_id: int, window_seconds: int, now: datetime) -> int:
