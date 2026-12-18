@@ -2,10 +2,10 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
-from app.core.errors import InsufficientFundsError
+from app.core.errors import ConflictError, InsufficientFundsError
 from app.modules.billers.types import BillerRequest, BillerResponse, BillerResult
 from app.modules.fraud.chain import FraudChain
 from app.modules.payments.domain.payment import Payment, PaymentState
@@ -18,7 +18,7 @@ from app.modules.payments.ports import (
     NotificationPort,
     WalletPort,
 )
-from app.modules.payments.repository import PaymentRepository
+from app.modules.payments.repository import DuplicatePaymentError, PaymentRepository
 from app.modules.payments.types import FraudContext, RejectionReason
 
 
@@ -36,6 +36,7 @@ class PaymentRequest:
     daily_limit: Decimal = Decimal("250000.00")
     max_payments: int = 10
     velocity_window_seconds: int = 3600
+    velocity_block_minutes: int = 10
     agent_id: int | None = None
 
 
@@ -114,13 +115,34 @@ class PaymentService:
                 },
             )
 
+    def _find_replay(self, idempotency_key: str, request_hash: str) -> Payment | None:
+        """Return the stored payment for a repeated key, or None for a new key."""
+        existing_ref = self._idempotency.get(idempotency_key, request_hash)
+        if existing_ref is None:
+            return None
+        return self._repository.get_by_reference(existing_ref)
+
+    def _claim(self, payment: Payment, idempotency_key: str, request_hash: str) -> None:
+        """Store the payment and its key before any money moves (hard case 1).
+
+        A duplicate that slipped past the first lookup fails here with DuplicatePaymentError,
+        so it can never hold funds or call the biller a second time.
+        """
+        self._repository.create(payment)
+        self._idempotency.save(idempotency_key, request_hash, payment.reference)
+
+    def find_replay(self, request: PaymentRequest) -> Payment | None:
+        """Return the stored payment when this exact request was already made, else None.
+
+        Raises ConflictError when the key was used with a different body.
+        """
+        return self._find_replay(request.idempotency_key, self._hash_request(request))
+
     def create_and_pay(self, request: PaymentRequest, *, now: datetime) -> Payment:
         request_hash = self._hash_request(request)
-        existing_ref = self._idempotency.get(request.idempotency_key, request_hash)
-        if existing_ref is not None:
-            existing_payment = self._repository.get_by_reference(existing_ref)
-            if existing_payment is not None:
-                return existing_payment
+        existing_payment = self._find_replay(request.idempotency_key, request_hash)
+        if existing_payment is not None:
+            return existing_payment
 
         service = self._catalog.get_service(request.service_code)
         fee = self._fees.calculate_fee(service.service_id, request.amount, now)
@@ -151,12 +173,31 @@ class PaymentService:
             amount=request.amount,
             fee=fee,
         )
+        try:
+            self._claim(payment, request.idempotency_key, request_hash)
+        except DuplicatePaymentError:
+            # Another request with the same key won the race: return its result.
+            winner = self._find_replay(request.idempotency_key, request_hash)
+            if winner is None:
+                raise ConflictError(
+                    f"Payment reference '{request.payment_reference}' is already used "
+                    "by another request"
+                ) from None
+            return winner
 
         rejection_reason: RejectionReason | None = self._fraud_chain.evaluate(context)
         if rejection_reason is not None:
+            if (
+                rejection_reason == RejectionReason.VELOCITY_EXCEEDED
+                and self._account_block is not None
+            ):
+                self._account_block.block_account(
+                    request.customer_id,
+                    rejection_reason.value,
+                    now + timedelta(minutes=request.velocity_block_minutes),
+                )
             payment.move_to(PaymentState.REJECTED, rejection_reason.value)
             self._repository.save(payment)
-            self._idempotency.save(request.idempotency_key, request_hash, payment.reference)
             self._publish_status(payment)
             return payment
 
@@ -165,7 +206,6 @@ class PaymentService:
         except InsufficientFundsError:
             payment.move_to(PaymentState.REJECTED, RejectionReason.INSUFFICIENT_FUNDS.value)
             self._repository.save(payment)
-            self._idempotency.save(request.idempotency_key, request_hash, payment.reference)
             self._publish_status(payment)
             return payment
 
@@ -193,7 +233,9 @@ class PaymentService:
                 PaymentState.COMPLETED,
                 biller_response.biller_txn_id or BillerResult.CONFIRMED.value,
             )
-        elif biller_response.result in {BillerResult.REFUSED, BillerResult.ACCEPTED}:
+        elif biller_response.result == BillerResult.ACCEPTED:
+            pass  # Stay in SentToBiller with funds held until biller callback
+        elif biller_response.result == BillerResult.REFUSED:
             reason = biller_response.failure_reason or biller_response.result.value
             self._wallet.release_hold(payment.reference, reason)
             payment.move_to(PaymentState.FAILED, reason)
@@ -202,7 +244,6 @@ class PaymentService:
             payment.move_to(PaymentState.UNKNOWN, BillerResult.NO_ANSWER.value)
 
         self._repository.save(payment)
-        self._idempotency.save(request.idempotency_key, request_hash, payment.reference)
         self._publish_status(payment)
         return payment
 
@@ -236,11 +277,15 @@ class PaymentService:
                 PaymentState.COMPLETED,
                 response.biller_txn_id or BillerResult.CONFIRMED.value,
             )
-        elif response.result in {BillerResult.REFUSED, BillerResult.ACCEPTED}:
+        elif response.result == BillerResult.ACCEPTED:
+            pass  # Stay in SentToBiller with funds held until biller callback
+        elif response.result == BillerResult.REFUSED:
             reason = response.failure_reason or response.result.value
             self._wallet.release_hold(payment.reference, reason)
             payment.move_to(PaymentState.FAILED, reason)
             payment.move_to(PaymentState.REFUNDED, reason)
+        else:
+            return payment
 
         self._repository.save(payment)
         self._publish_status(payment)

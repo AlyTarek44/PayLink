@@ -115,7 +115,7 @@ def test_hard_case_8_add_new_biller_via_adapter_and_config_only():
 
 def test_hard_case_8_non_biller_modules_do_not_hardcode_biller_names():
     """Verify Accounts, Fees, Audit, and Payments contain zero hardcoded biller names."""
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     forbidden_tokens = ("ELECTROCO", "AQUACO", "TOPUPNET", "GASCO")
     protected_dirs = [
         repo_root / "app" / "modules" / "accounts",

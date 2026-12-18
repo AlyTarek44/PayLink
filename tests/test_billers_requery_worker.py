@@ -10,7 +10,7 @@ from app.modules.billers.errors import (
     StatusQueryNotSupportedError,
     UnknownBillerError,
 )
-from app.modules.billers.retry_worker import RetryWorker, build_retry_schedule, main
+from app.modules.billers.retry_worker import RetryWorker, build_retry_schedule
 from app.modules.billers.types import BillerRequest, BillerResponse, BillerResult, BillInquiry
 
 T0 = datetime(2026, 12, 10, 10, 0, 0, tzinfo=UTC)
@@ -367,6 +367,35 @@ def test_run_forever_uses_injected_sleep_and_stops() -> None:
     assert repo.results == {1: BillerResult.CONFIRMED}
 
 
-def test_main_raises_runtime_error_until_wired() -> None:
-    with pytest.raises(RuntimeError, match="not wired to a database yet"):
-        main()
+def test_main_wires_worker_and_runs_forever(monkeypatch) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.modules.billers import retry_worker
+
+    engine = create_engine("sqlite:///:memory:")
+    session_factory = sessionmaker(bind=engine)
+    called: dict[str, object] = {}
+
+    class _FakeFactory:
+        def __init__(self, _settings) -> None:
+            called["settings"] = _settings
+
+        def for_biller_code(self, _code: str):
+            raise AssertionError("not expected during startup wiring test")
+
+    class _FakeWorker:
+        def __init__(self, **kwargs) -> None:
+            called["worker_kwargs"] = kwargs
+
+        def run_forever(self, poll_interval_seconds: float) -> None:
+            called["poll_interval_seconds"] = poll_interval_seconds
+
+    monkeypatch.setattr(retry_worker, "get_session_factory", lambda: session_factory)
+    monkeypatch.setattr(retry_worker, "BillerFactory", _FakeFactory)
+    monkeypatch.setattr(retry_worker, "RetryWorker", _FakeWorker)
+
+    retry_worker.main()
+
+    assert called["poll_interval_seconds"] == 15.0
+    assert called["worker_kwargs"]["delays_seconds"] == (60, 300, 900)

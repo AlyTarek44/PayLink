@@ -239,7 +239,7 @@ def test_step7_first_valid_failed_callback_refuses_with_reason() -> None:
     assert repo.callbacks[0].is_duplicate is False
 
 
-def test_duplicate_success_callback_is_ignored(
+def test_hard_case_6_duplicate_success_callback_is_ignored(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.INFO)

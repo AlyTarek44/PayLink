@@ -1,9 +1,11 @@
 """SQLAlchemy implementations of PaymentRepository and idempotency storage."""
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.errors import ConflictError
@@ -13,6 +15,7 @@ from app.modules.payments.models import (
     PaymentRecord,
     PaymentStateHistoryRecord,
 )
+from app.modules.payments.repository import DuplicatePaymentError
 
 ACTIVE_SPEND_STATES = {
     PaymentState.COMPLETED,
@@ -20,6 +23,10 @@ ACTIVE_SPEND_STATES = {
     PaymentState.SENT_TO_BILLER,
     PaymentState.UNKNOWN,
 }
+
+
+def _normalize_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=None) if dt.tzinfo is not None else dt
 
 
 def _to_domain_payment(record: PaymentRecord) -> Payment:
@@ -44,11 +51,65 @@ def _to_domain_payment(record: PaymentRecord) -> Payment:
 class SqlPaymentRepository:
     """SQLAlchemy-backed repository for payments."""
 
-    def __init__(self, db: Session, *, service_id: int = 1, agent_id: int | None = None) -> None:
+    def __init__(
+        self,
+        db: Session,
+        *,
+        service_id: int | Callable[[], int] = 1,
+        agent_id: int | None = None,
+    ) -> None:
+        """``service_id`` is a fixed id, or a function called when a payment is first saved."""
         self._db = db
         self._service_id = service_id
         self._agent_id = agent_id
-        self._attempt_times: dict[int, list[datetime]] = {}
+
+    def _reference_exists(self, payment_reference: str) -> bool:
+        stmt = select(PaymentRecord.id).where(PaymentRecord.reference == payment_reference)
+        return self._db.scalar(stmt) is not None
+
+    def _insert(
+        self,
+        payment: Payment,
+        rejection_reason: str | None = None,
+        failure_reason: str | None = None,
+    ) -> None:
+        record = PaymentRecord(
+            reference=payment.reference,
+            customer_id=payment.customer_id,
+            agent_id=self._agent_id,
+            service_id=self._service_id() if callable(self._service_id) else self._service_id,
+            amount=payment.amount,
+            fee=payment.fee,
+            state=payment.state.value,
+            rejection_reason=rejection_reason,
+            failure_reason=failure_reason,
+            history=[
+                PaymentStateHistoryRecord(
+                    from_state=change.from_state.value if change.from_state else None,
+                    to_state=change.to_state.value,
+                    reason=change.reason,
+                )
+                for change in payment.history
+            ],
+        )
+        self._db.add(record)
+
+    def create(self, payment: Payment) -> None:
+        """Insert a new payment row, or raise DuplicatePaymentError (hard case 1).
+
+        The unique index on ``payment.reference`` is the lock: when two identical requests run
+        at the same time on Postgres, the second INSERT waits for the first transaction, then
+        fails with IntegrityError. This is the first write of the payment transaction, so the
+        rollback only discards this INSERT, and the caller can then read the winner's result.
+        """
+        if self._reference_exists(payment.reference):
+            raise DuplicatePaymentError(payment.reference)
+        try:
+            self._insert(payment)
+            self._db.flush()
+        except IntegrityError as exc:
+            self._db.rollback()
+            raise DuplicatePaymentError(payment.reference) from exc
 
     def save(self, payment: Payment) -> None:
         stmt = (
@@ -69,28 +130,16 @@ class SqlPaymentRepository:
         )
 
         if record is None:
-            record = PaymentRecord(
-                reference=payment.reference,
-                customer_id=payment.customer_id,
-                agent_id=self._agent_id,
-                service_id=self._service_id,
-                amount=payment.amount,
-                fee=payment.fee,
-                state=payment.state.value,
-                rejection_reason=rejection_reason,
-                failure_reason=failure_reason,
-                history=[
-                    PaymentStateHistoryRecord(
-                        from_state=change.from_state.value if change.from_state else None,
-                        to_state=change.to_state.value,
-                        reason=change.reason,
-                    )
-                    for change in payment.history
-                ],
-            )
-            self._db.add(record)
+            self._insert(payment, rejection_reason, failure_reason)
         else:
             record.state = payment.state.value
+            if self._agent_id is not None and record.agent_id is None:
+                record.agent_id = self._agent_id
+            resolved_service_id = (
+                self._service_id() if callable(self._service_id) else self._service_id
+            )
+            if resolved_service_id != 1 and record.service_id == 1:
+                record.service_id = resolved_service_id
             if rejection_reason is not None:
                 record.rejection_reason = rejection_reason
             if failure_reason is not None:
@@ -118,12 +167,11 @@ class SqlPaymentRepository:
         return _to_domain_payment(record)
 
     def record_attempt(self, customer_id: int, at: datetime) -> None:
-        self._attempt_times.setdefault(customer_id, []).append(at)
+        """Attempts are derived from persisted PaymentRecord rows in SQL."""
+        return None
 
     def spent_today(self, customer_id: int, now: datetime) -> Decimal:
-        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        if day_start.tzinfo is not None:
-            day_start = day_start.replace(tzinfo=None)
+        day_start = _normalize_utc(now.replace(hour=0, minute=0, second=0, microsecond=0))
         stmt = select(PaymentRecord).where(
             PaymentRecord.customer_id == customer_id,
             PaymentRecord.created_at >= day_start,
@@ -132,13 +180,18 @@ class SqlPaymentRepository:
         total = Decimal("0")
         for row in rows:
             if PaymentState(row.state) in ACTIVE_SPEND_STATES:
-                total += Decimal(str(row.amount))
+                total += Decimal(str(row.amount)) + Decimal(str(row.fee))
         return total
 
     def recent_attempts(self, customer_id: int, window_seconds: int, now: datetime) -> int:
-        window_start = now - timedelta(seconds=window_seconds)
-        attempts = self._attempt_times.get(customer_id, [])
-        return sum(1 for ts in attempts if window_start <= ts <= now)
+        window_start = _normalize_utc(now - timedelta(seconds=window_seconds))
+        now_norm = _normalize_utc(now)
+        stmt = select(PaymentRecord.created_at).where(
+            PaymentRecord.customer_id == customer_id,
+            PaymentRecord.created_at >= window_start,
+            PaymentRecord.created_at <= now_norm,
+        )
+        return len(self._db.scalars(stmt).all())
 
 
 class SqlIdempotencyStore:
@@ -154,7 +207,7 @@ class SqlIdempotencyStore:
             return None
         if record.request_hash != request_hash:
             raise ConflictError(
-                f"Idempotency key '{idempotency_key}' was already used with a different request"
+                f"Idempotency key '{idempotency_key}' was already used " "with a different request"
             )
         payment_ref = self._db.scalar(
             select(PaymentRecord.reference).where(PaymentRecord.id == record.payment_id)
@@ -167,6 +220,8 @@ class SqlIdempotencyStore:
         if payment_row is None:
             raise KeyError(f"Unknown payment reference '{payment_reference}'")
 
+        from sqlalchemy.exc import IntegrityError
+
         stmt = select(IdempotencyRecord).where(IdempotencyRecord.idempotency_key == idempotency_key)
         record = self._db.scalar(stmt)
         if record is None:
@@ -177,6 +232,20 @@ class SqlIdempotencyStore:
                     request_hash=request_hash,
                 )
             )
+            try:
+                self._db.flush()
+            except IntegrityError:
+                self._db.rollback()
+                existing = self._db.scalar(stmt)
+                if existing is not None and existing.request_hash != request_hash:
+                    msg = (
+                        f"Idempotency key '{idempotency_key}' "
+                        "was already used with a different request"
+                    )
+                    raise ConflictError(msg) from None
         else:
-            record.request_hash = request_hash
-        self._db.flush()
+            if record.request_hash != request_hash:
+                raise ConflictError(
+                    f"Idempotency key '{idempotency_key}' was already used with a different request"
+                )
+            self._db.flush()

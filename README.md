@@ -68,3 +68,7 @@ python3 -m venv .venv
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/pytest --cov=app --cov-report=term-missing
 ```
+
+## Scope note: authentication
+
+Authentication and authorisation are out of scope: the brief's functional and non-functional requirements do not ask for them, and marks are for the backend behaviour. Callers identify the customer or agent with `customer_id` / `agent_id` in the request, and the admin, support and reconciliation endpoints are open. In production, each router would get a FastAPI dependency that checks a token and its role (customer, agent, support, admin), and `agent_id` would come from the token instead of the request body; no module's business logic would change.

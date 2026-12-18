@@ -3,6 +3,7 @@ import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 
+from app.core.database import get_session_factory
 from app.modules.billers.commands.requery_payment import (
     AdapterFor,
     ApplyBillerResult,
@@ -10,6 +11,10 @@ from app.modules.billers.commands.requery_payment import (
     RequeryPaymentCommand,
     RetryAttemptRepository,
 )
+from app.modules.billers.config import load_biller_settings
+from app.modules.billers.factory import BillerFactory
+from app.modules.billers.repositories import SqlRetryAttemptRepository
+from app.modules.payments.api import get_payment_service
 
 logger = logging.getLogger(__name__)
 
@@ -95,4 +100,22 @@ class RetryWorker:
 
 
 def main() -> None:
-    raise RuntimeError("Retry worker is not wired to a database yet")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    settings = load_biller_settings()
+    factory = BillerFactory(settings)
+    session_factory = get_session_factory()
+
+    def _apply_result(payment_reference: str, response) -> None:
+        with session_factory() as db:
+            service = get_payment_service(db)
+            service.apply_biller_result(payment_reference, response)
+
+    with session_factory() as repo_db:
+        repository = SqlRetryAttemptRepository(repo_db)
+        worker = RetryWorker(
+            repository=repository,
+            adapter_for=factory.for_biller_code,
+            apply_biller_result=_apply_result,
+            delays_seconds=settings.retry_delays_seconds,
+        )
+        worker.run_forever(poll_interval_seconds=15.0)

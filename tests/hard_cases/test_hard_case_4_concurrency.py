@@ -25,7 +25,7 @@ from app.modules.accounts.models import TopUpMethod
 from app.modules.accounts.wallet_service import WalletService
 from app.modules.audit.service import AuditService
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _alembic_config(url: str) -> Config:

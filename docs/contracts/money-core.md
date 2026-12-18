@@ -109,7 +109,7 @@ When two payments arrive simultaneously for the same wallet:
 4. The second transaction runs after the first commits, sees the reduced available balance, and raises `InsufficientFundsError`.
 5. Result: **zero double charges and zero negative balances (NFR-2)**.
 
-Both paths are covered in `tests/test_hard_case_4_concurrency.py`: the local SQLite variant (`WAL` + `BEGIN IMMEDIATE`, since SQLite ignores `FOR UPDATE`) and `test_hard_case_4_simultaneous_payments_postgres` (runs in CI against `TEST_DATABASE_URL` on the migrated schema and asserts that `FOR UPDATE` is emitted in SQL).
+Both paths are covered in `tests/hard_cases/test_hard_case_4_concurrency.py`: the local SQLite variant (`WAL` + `BEGIN IMMEDIATE`, since SQLite ignores `FOR UPDATE`) and `test_hard_case_4_simultaneous_payments_postgres` (runs in CI against `TEST_DATABASE_URL` on the migrated schema and asserts that `FOR UPDATE` is emitted in SQL).
 
 ---
 
