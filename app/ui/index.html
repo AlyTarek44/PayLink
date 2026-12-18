@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PayLink — Demo Console</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <!-- Header -->
+  <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-10">
+    <div class="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-emerald-500 flex items-center justify-center font-bold text-slate-950 text-lg">
+          P
+        </div>
+        <div>
+          <h1 class="text-lg font-bold tracking-tight">PayLink</h1>
+          <p class="text-xs text-slate-400">Bill Payment &amp; Reconciliation Console</p>
+        </div>
+      </div>
+      <div id="health-badge" class="flex items-center gap-2 text-xs px-3 py-1.5 rounded-full bg-slate-800 border border-slate-700">
+        <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+        <span>Checking API...</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-6 py-8 space-y-6">
+    <!-- Quick Account Bar -->
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-wrap items-end gap-4">
+      <div class="flex-1 min-w-[160px]">
+        <label class="block text-xs text-slate-400 mb-1">Customer Account ID</label>
+        <input id="customer-id" type="number" value="1" min="1"
+          class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-emerald-500" />
+      </div>
+      <button onclick="loadWallet()"
+        class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm px-4 py-2 rounded-lg transition">
+        Check Balance
+      </button>
+      <div class="bg-slate-950 border border-slate-800 rounded-xl px-5 py-2 min-w-[200px]">
+        <div class="text-[11px] uppercase tracking-wider text-slate-500">Wallet Balance</div>
+        <div id="wallet-balance" class="text-lg font-bold text-emerald-400">—</div>
+      </div>
+    </section>
+
+    <!-- Main Grid -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <!-- Pay Bill Card -->
+      <section class="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-base font-semibold">Pay a Bill</h2>
+          <span class="text-[11px] font-mono text-slate-400 bg-slate-800 px-2 py-0.5 rounded">POST /api/v1/payments</span>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Service Code</label>
+            <input id="service-code" type="text" value="ELECTRO_BILL"
+              class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-emerald-500" />
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Amount</label>
+            <input id="amount" type="number" step="0.01" value="100.00"
+              class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-emerald-500" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Payment Reference</label>
+            <input id="payment-ref" type="text"
+              class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-emerald-500" />
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Idempotency Key</label>
+            <input id="idem-key" type="text"
+              class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-emerald-500" />
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Input Values (JSON)</label>
+          <input id="input-values" type="text" value='{"account_number": "123456"}'
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-emerald-500" />
+        </div>
+
+        <div class="flex flex-wrap gap-3 pt-1">
+          <button onclick="runInquiry()"
+            class="flex-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm font-medium px-4 py-2.5 rounded-lg transition">
+            1. Bill Inquiry
+          </button>
+          <button onclick="submitPayment()"
+            class="flex-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-semibold px-4 py-2.5 rounded-lg transition">
+            2. Pay Now
+          </button>
+          <button onclick="generateKeys()"
+            class="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs px-3 py-2.5 rounded-lg transition"
+            title="Generate fresh reference & idempotency key">
+            New Keys
+          </button>
+        </div>
+
+        <pre id="payment-output" class="bg-slate-950 border border-slate-800 rounded-xl p-4 text-xs text-slate-300 font-mono overflow-x-auto max-h-56">Ready.</pre>
+      </section>
+
+      <!-- Track Payment Card -->
+      <section class="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-base font-semibold">Track Payment &amp; State History</h2>
+          <span class="text-[11px] font-mono text-slate-400 bg-slate-800 px-2 py-0.5 rounded">GET /payments/{ref}</span>
+        </div>
+
+        <div class="flex gap-3">
+          <input id="lookup-ref" type="text" placeholder="Enter payment reference..."
+            class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-emerald-500" />
+          <button onclick="lookupPayment()"
+            class="bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm px-4 py-2 rounded-lg transition">
+            Lookup
+          </button>
+        </div>
+
+        <div class="space-y-2">
+          <div class="text-xs text-slate-400">Payment Details</div>
+          <pre id="lookup-output" class="bg-slate-950 border border-slate-800 rounded-xl p-4 text-xs text-slate-300 font-mono overflow-x-auto max-h-40">—</pre>
+        </div>
+
+        <div class="space-y-2">
+          <div class="text-xs text-slate-400">State Transitions</div>
+          <pre id="history-output" class="bg-slate-950 border border-slate-800 rounded-xl p-4 text-xs text-slate-300 font-mono overflow-x-auto max-h-36">—</pre>
+        </div>
+      </section>
+    </div>
+
+    <!-- Bottom Grid: Wallet History + Audit Trail -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <section class="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-base font-semibold">Wallet History</h2>
+          <button onclick="loadWallet()" class="text-xs text-emerald-400 hover:underline">Refresh</button>
+        </div>
+        <pre id="wallet-history" class="bg-slate-950 border border-slate-800 rounded-xl p-4 text-xs text-slate-300 font-mono overflow-x-auto max-h-56">—</pre>
+      </section>
+
+      <section class="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-base font-semibold">Audit Log &amp; Integrity</h2>
+          <div class="flex gap-2">
+            <button onclick="verifyAudit()" class="text-xs bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1 rounded-lg">
+              Verify Chain
+            </button>
+            <button onclick="loadAudit()" class="text-xs text-emerald-400 hover:underline px-1">
+              Load Records
+            </button>
+          </div>
+        </div>
+        <div id="audit-verify-badge" class="hidden text-xs px-3 py-2 rounded-lg font-medium"></div>
+        <pre id="audit-output" class="bg-slate-950 border border-slate-800 rounded-xl p-4 text-xs text-slate-300 font-mono overflow-x-auto max-h-56">—</pre>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const pretty = (obj) => JSON.stringify(obj, null, 2);
+
+    function generateKeys() {
+      const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
+      document.getElementById("payment-ref").value = `PAY-${rand}`;
+      document.getElementById("idem-key").value = `IDEM-${rand}`;
+    }
+
+    async function apiFetch(url, options = {}) {
+      const res = await fetch(url, {
+        headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+        ...options,
+      });
+      const text = await res.text();
+      let data;
+      try { data = JSON.parse(text); } catch { data = text; }
+      return { ok: res.ok, status: res.status, data };
+    }
+
+    async function checkHealth() {
+      const badge = document.getElementById("health-badge");
+      try {
+        const r = await apiFetch("/health");
+        if (r.ok && r.data.status === "ok") {
+          badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400"></span><span class="text-emerald-300">API Online</span>`;
+        } else {
+          badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-rose-400"></span><span class="text-rose-300">API Error (${r.status})</span>`;
+        }
+      } catch {
+        badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-rose-400"></span><span class="text-rose-300">Offline</span>`;
+      }
+    }
+
+    async function loadWallet() {
+      const id = document.getElementById("customer-id").value;
+      const balEl = document.getElementById("wallet-balance");
+      const histEl = document.getElementById("wallet-history");
+
+      const bal = await apiFetch(`/api/v1/wallets/${id}/balance`);
+      if (bal.ok) {
+        balEl.textContent = bal.data.balance ?? bal.data.available ?? pretty(bal.data);
+      } else {
+        balEl.textContent = `Error ${bal.status}`;
+      }
+
+      const hist = await apiFetch(`/api/v1/wallets/${id}/history`);
+      histEl.textContent = pretty(hist.data);
+    }
+
+    function getInputValues() {
+      try {
+        return JSON.parse(document.getElementById("input-values").value || "{}");
+      } catch {
+        throw new Error("Invalid JSON in Input Values");
+      }
+    }
+
+    async function runInquiry() {
+      const out = document.getElementById("payment-output");
+      try {
+        const payload = {
+          customer_id: Number(document.getElementById("customer-id").value),
+          service_code: document.getElementById("service-code").value.trim(),
+          input_values: getInputValues(),
+          amount: Number(document.getElementById("amount").value),
+        };
+        const r = await apiFetch("/api/v1/payments/inquiry", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        out.textContent = `HTTP ${r.status}\n` + pretty(r.data);
+      } catch (err) {
+        out.textContent = err.message;
+      }
+    }
+
+    async function submitPayment() {
+      const out = document.getElementById("payment-output");
+      try {
+        const ref = document.getElementById("payment-ref").value.trim();
+        const payload = {
+          idempotency_key: document.getElementById("idem-key").value.trim(),
+          payment_reference: ref,
+          customer_id: Number(document.getElementById("customer-id").value),
+          service_code: document.getElementById("service-code").value.trim(),
+          input_values: getInputValues(),
+          amount: Number(document.getElementById("amount").value),
+          who: "ui-demo",
+        };
+        const r = await apiFetch("/api/v1/payments", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        out.textContent = `HTTP ${r.status}\n` + pretty(r.data);
+        if (r.ok) {
+          document.getElementById("lookup-ref").value = ref;
+          await Promise.all([loadWallet(), lookupPayment(), loadAudit()]);
+        }
+      } catch (err) {
+        out.textContent = err.message;
+      }
+    }
+
+    async function lookupPayment() {
+      const ref = document.getElementById("lookup-ref").value.trim();
+      if (!ref) return;
+      const [det, hist] = await Promise.all([
+        apiFetch(`/api/v1/payments/${encodeURIComponent(ref)}`),
+        apiFetch(`/api/v1/payments/${encodeURIComponent(ref)}/history`),
+      ]);
+      document.getElementById("lookup-output").textContent = pretty(det.data);
+      document.getElementById("history-output").textContent = pretty(hist.data);
+    }
+
+    async function loadAudit() {
+      const r = await apiFetch("/api/v1/audit/records");
+      document.getElementById("audit-output").textContent = pretty(r.data);
+    }
+
+    async function verifyAudit() {
+      const badge = document.getElementById("audit-verify-badge");
+      const r = await apiFetch("/api/v1/audit/verify");
+      badge.classList.remove("hidden", "bg-emerald-500/20", "text-emerald-300", "bg-rose-500/20", "text-rose-300");
+      if (r.ok) {
+        badge.classList.add("bg-emerald-500/20", "text-emerald-300");
+        badge.textContent = "Audit Chain: " + pretty(r.data);
+      } else {
+        badge.classList.add("bg-rose-500/20", "text-rose-300");
+        badge.textContent = `Verification failed (HTTP ${r.status})`;
+      }
+    }
+
+    generateKeys();
+    checkHealth();
+    loadWallet();
+    loadAudit();
+  </script>
+</body>
+</html>

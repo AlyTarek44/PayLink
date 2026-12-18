@@ -1,6 +1,8 @@
 """PayLink FastAPI application entry point."""
 
 import os
+from pathlib import Path
+from fastapi.responses import FileResponse
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -40,3 +42,7 @@ app.include_router(reconciliation_router)  # Person D
 @app.get("/health")
 def health():
     return {"status": "ok", "database_url_set": bool(os.getenv("DATABASE_URL"))}
+
+@app.get("/ui", include_in_schema=False)
+def ui():
+    return FileResponse(Path(__file__).parent / "ui" / "index.html")
