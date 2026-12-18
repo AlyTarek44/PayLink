@@ -2,10 +2,9 @@
 
 import os
 from pathlib import Path
-from fastapi.responses import FileResponse
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.core.errors import PayLinkError
 from app.modules.accounts.api import router as accounts_router
@@ -42,6 +41,7 @@ app.include_router(reconciliation_router)  # Person D
 @app.get("/health")
 def health():
     return {"status": "ok", "database_url_set": bool(os.getenv("DATABASE_URL"))}
+
 
 @app.get("/ui", include_in_schema=False)
 def ui():
