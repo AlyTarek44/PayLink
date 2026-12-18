@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Annotated, NamedTuple
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.broker.factory import build_event_publisher  # Person D: wires Notifications
@@ -43,6 +43,15 @@ from app.modules.payments.types import BillerService, Hold
 
 DbSession = Annotated[Session, Depends(get_db)]
 
+_CENTS = Decimal("0.01")
+
+# Money in EGP: positive, at most 2 decimal places, always stored and returned as 0.00.
+MoneyIn = Annotated[
+    Decimal,
+    Field(gt=Decimal("0"), decimal_places=2),
+    AfterValidator(lambda value: value.quantize(_CENTS)),
+]
+
 router = APIRouter(prefix="/api/v1/payments", tags=["Payments"])
 
 
@@ -52,7 +61,7 @@ class CreatePaymentIn(BaseModel):
     customer_id: int = Field(gt=0)
     service_code: str = Field(min_length=1, max_length=64)
     input_values: dict[str, str] = Field(default_factory=dict)
-    amount: Decimal = Field(gt=Decimal("0"))
+    amount: MoneyIn
     agent_id: int | None = None
     who: str = Field(default="api", min_length=1, max_length=255)
 
@@ -80,7 +89,7 @@ class InquiryIn(BaseModel):
     customer_id: int = Field(gt=0)
     service_code: str = Field(min_length=1, max_length=64)
     input_values: dict[str, str] = Field(default_factory=dict)
-    amount: Decimal = Field(gt=Decimal("0"))
+    amount: MoneyIn
 
 
 class InquiryOut(BaseModel):
@@ -105,7 +114,7 @@ class AgentPaymentIn(BaseModel):
     agent_id: int = Field(gt=0)
     service_code: str = Field(min_length=1, max_length=64)
     input_values: dict[str, str] = Field(default_factory=dict)
-    amount: Decimal = Field(gt=Decimal("0"))
+    amount: MoneyIn
     who: str = Field(default="agent", min_length=1, max_length=255)
 
 
@@ -451,16 +460,7 @@ def inquire_payment(payload: InquiryIn, db: DbSession) -> InquiryOut:
     catalog_service = service._catalog.get_service(payload.service_code)
     fee = service._fees.calculate_fee(catalog_service.service_id, payload.amount, now)
     total = payload.amount + fee
-    inquiry = BillInquiry(
-        id=0,
-        customer_id=payload.customer_id,
-        service_id=catalog_service.service_id,
-        input_values=payload.input_values,
-        amount_due=payload.amount,
-        fee=fee,
-        total=total,
-        inquired_at=now,
-    )
+    inquiry = BillInquiry(input_values=payload.input_values, amount_due=payload.amount)
     try:
         biller_amount = service._biller.inquire(inquiry)
     except InquiryNotSupportedError as exc:
