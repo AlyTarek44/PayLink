@@ -23,6 +23,10 @@ ACTIVE_SPEND_STATES = {
 }
 
 
+def _normalize_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=None) if dt.tzinfo is not None else dt
+
+
 def _to_domain_payment(record: PaymentRecord) -> Payment:
     history = [
         PaymentStateChange(
@@ -56,7 +60,6 @@ class SqlPaymentRepository:
         self._db = db
         self._service_id = service_id
         self._agent_id = agent_id
-        self._attempt_times: dict[int, list[datetime]] = {}
 
     def save(self, payment: Payment) -> None:
         stmt = (
@@ -99,6 +102,13 @@ class SqlPaymentRepository:
             self._db.add(record)
         else:
             record.state = payment.state.value
+            if self._agent_id is not None and record.agent_id is None:
+                record.agent_id = self._agent_id
+            resolved_service_id = (
+                self._service_id() if callable(self._service_id) else self._service_id
+            )
+            if resolved_service_id != 1 and record.service_id == 1:
+                record.service_id = resolved_service_id
             if rejection_reason is not None:
                 record.rejection_reason = rejection_reason
             if failure_reason is not None:
@@ -126,12 +136,11 @@ class SqlPaymentRepository:
         return _to_domain_payment(record)
 
     def record_attempt(self, customer_id: int, at: datetime) -> None:
-        self._attempt_times.setdefault(customer_id, []).append(at)
+        """Attempts are derived from persisted PaymentRecord rows in SQL."""
+        return None
 
     def spent_today(self, customer_id: int, now: datetime) -> Decimal:
-        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        if day_start.tzinfo is not None:
-            day_start = day_start.replace(tzinfo=None)
+        day_start = _normalize_utc(now.replace(hour=0, minute=0, second=0, microsecond=0))
         stmt = select(PaymentRecord).where(
             PaymentRecord.customer_id == customer_id,
             PaymentRecord.created_at >= day_start,
@@ -140,13 +149,18 @@ class SqlPaymentRepository:
         total = Decimal("0")
         for row in rows:
             if PaymentState(row.state) in ACTIVE_SPEND_STATES:
-                total += Decimal(str(row.amount))
+                total += Decimal(str(row.amount)) + Decimal(str(row.fee))
         return total
 
     def recent_attempts(self, customer_id: int, window_seconds: int, now: datetime) -> int:
-        window_start = now - timedelta(seconds=window_seconds)
-        attempts = self._attempt_times.get(customer_id, [])
-        return sum(1 for ts in attempts if window_start <= ts <= now)
+        window_start = _normalize_utc(now - timedelta(seconds=window_seconds))
+        now_norm = _normalize_utc(now)
+        stmt = select(PaymentRecord.created_at).where(
+            PaymentRecord.customer_id == customer_id,
+            PaymentRecord.created_at >= window_start,
+            PaymentRecord.created_at <= now_norm,
+        )
+        return len(self._db.scalars(stmt).all())
 
 
 class SqlIdempotencyStore:
@@ -162,7 +176,7 @@ class SqlIdempotencyStore:
             return None
         if record.request_hash != request_hash:
             raise ConflictError(
-                f"Idempotency key '{idempotency_key}' was already used with a different request"
+                f"Idempotency key '{idempotency_key}' was already used " "with a different request"
             )
         payment_ref = self._db.scalar(
             select(PaymentRecord.reference).where(PaymentRecord.id == record.payment_id)
@@ -175,6 +189,8 @@ class SqlIdempotencyStore:
         if payment_row is None:
             raise KeyError(f"Unknown payment reference '{payment_reference}'")
 
+        from sqlalchemy.exc import IntegrityError
+
         stmt = select(IdempotencyRecord).where(IdempotencyRecord.idempotency_key == idempotency_key)
         record = self._db.scalar(stmt)
         if record is None:
@@ -185,6 +201,20 @@ class SqlIdempotencyStore:
                     request_hash=request_hash,
                 )
             )
+            try:
+                self._db.flush()
+            except IntegrityError:
+                self._db.rollback()
+                existing = self._db.scalar(stmt)
+                if existing is not None and existing.request_hash != request_hash:
+                    msg = (
+                        f"Idempotency key '{idempotency_key}' "
+                        "was already used with a different request"
+                    )
+                    raise ConflictError(msg) from None
         else:
-            record.request_hash = request_hash
-        self._db.flush()
+            if record.request_hash != request_hash:
+                raise ConflictError(
+                    f"Idempotency key '{idempotency_key}' was already used with a different request"
+                )
+            self._db.flush()

@@ -96,7 +96,15 @@ def test_sql_repository_and_idempotency_roundtrip():
     )
     payment.move_to(PaymentState.FUNDS_HELD, "Hold placed")
     repo.save(payment)
-    repo.record_attempt(42, now)
+    from sqlalchemy import update
+
+    from app.modules.payments.models import PaymentRecord
+
+    db.execute(
+        update(PaymentRecord)
+        .where(PaymentRecord.reference == "PAY-SQL-1")
+        .values(created_at=now.replace(tzinfo=None))
+    )
     idem.save("idem-sql-1", "a" * 64, "PAY-SQL-1")
     db.commit()
 
@@ -104,12 +112,34 @@ def test_sql_repository_and_idempotency_roundtrip():
     assert loaded is not None
     assert loaded.state == PaymentState.FUNDS_HELD
     assert len(loaded.history) == 1
-    assert repo.spent_today(42, now) == Decimal("250.00")
+    assert repo.spent_today(42, now) == Decimal("255.00")
     assert repo.recent_attempts(42, 3600, now) == 1
     assert idem.get("idem-sql-1", "a" * 64) == "PAY-SQL-1"
 
 
-def test_payments_api_create_and_fetch():
+def test_payments_api_create_and_fetch(monkeypatch):
+    from app.modules.billers.factory import BillerFactory
+    from app.modules.billers.types import BillerResponse
+
+    class _StubAdapter:
+        def inquire(self, inquiry):
+            return inquiry.amount if hasattr(inquiry, "amount") else Decimal("150.00")
+
+        def pay(self, request):
+            return BillerResponse(
+                result=BillerResult.CONFIRMED,
+                biller_txn_id=f"STUB-{request.payment_reference}",
+            )
+
+        def query_status(self, reference):
+            return BillerResponse(result=BillerResult.CONFIRMED, biller_txn_id=reference)
+
+    monkeypatch.setattr(
+        BillerFactory,
+        "for_biller_code",
+        lambda self, code: _StubAdapter(),
+    )
+
     db = _session()
     _seed_payment_fixture(db, customer_id=7, balance=Decimal("1000.00"))
     try:
@@ -121,7 +151,7 @@ def test_payments_api_create_and_fetch():
                 "payment_reference": "PAY-API-1",
                 "customer_id": 7,
                 "service_code": "AQUA_CO",
-                "input_values": {"account": "1001"},
+                "input_values": {"customer_number": "1001"},
                 "amount": "150.00",
             },
         )
@@ -166,7 +196,7 @@ def test_payments_api_idempotency_conflict_returns_409():
                 "payment_reference": "PAY-409-A",
                 "customer_id": 7,
                 "service_code": "AQUA_CO",
-                "input_values": {"account": "1001"},
+                "input_values": {"customer_number": "1001"},
                 "amount": "100.00",
             },
         )
@@ -179,7 +209,7 @@ def test_payments_api_idempotency_conflict_returns_409():
                 "payment_reference": "PAY-409-B",
                 "customer_id": 7,
                 "service_code": "AQUA_CO",
-                "input_values": {"account": "1001"},
+                "input_values": {"customer_number": "1001"},
                 "amount": "250.00",
             },
         )

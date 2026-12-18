@@ -2,7 +2,7 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from app.core.errors import InsufficientFundsError
@@ -154,6 +154,15 @@ class PaymentService:
 
         rejection_reason: RejectionReason | None = self._fraud_chain.evaluate(context)
         if rejection_reason is not None:
+            if (
+                rejection_reason == RejectionReason.VELOCITY_EXCEEDED
+                and self._account_block is not None
+            ):
+                self._account_block.block_account(
+                    request.customer_id,
+                    rejection_reason.value,
+                    now + timedelta(minutes=10),
+                )
             payment.move_to(PaymentState.REJECTED, rejection_reason.value)
             self._repository.save(payment)
             self._idempotency.save(request.idempotency_key, request_hash, payment.reference)
@@ -193,7 +202,9 @@ class PaymentService:
                 PaymentState.COMPLETED,
                 biller_response.biller_txn_id or BillerResult.CONFIRMED.value,
             )
-        elif biller_response.result in {BillerResult.REFUSED, BillerResult.ACCEPTED}:
+        elif biller_response.result == BillerResult.ACCEPTED:
+            pass  # Stay in SentToBiller with funds held until biller callback
+        elif biller_response.result == BillerResult.REFUSED:
             reason = biller_response.failure_reason or biller_response.result.value
             self._wallet.release_hold(payment.reference, reason)
             payment.move_to(PaymentState.FAILED, reason)
@@ -236,11 +247,15 @@ class PaymentService:
                 PaymentState.COMPLETED,
                 response.biller_txn_id or BillerResult.CONFIRMED.value,
             )
-        elif response.result in {BillerResult.REFUSED, BillerResult.ACCEPTED}:
+        elif response.result == BillerResult.ACCEPTED:
+            pass  # Stay in SentToBiller with funds held until biller callback
+        elif response.result == BillerResult.REFUSED:
             reason = response.failure_reason or response.result.value
             self._wallet.release_hold(payment.reference, reason)
             payment.move_to(PaymentState.FAILED, reason)
             payment.move_to(PaymentState.REFUNDED, reason)
+        else:
+            return payment
 
         self._repository.save(payment)
         self._publish_status(payment)

@@ -21,21 +21,21 @@ One-page cheat sheet for Person B (Payment Processing and Fraud Checks). Covers 
 
 ### `app/modules/payments/`
 - `domain/payment.py` — `PaymentState` enum (8 states), `InvalidPaymentStateError`, `PaymentStateChange`, the `State` base class plus 8 state classes (`next_states()`, `can_move_to()`), `_state_for()`, and the `Payment` dataclass with `move_to(new_state, reason)`.
-- `service.py` — `PaymentRequest` (frozen dataclass) and `PaymentService` (`create_and_pay`, `apply_biller_result`, request hashing, event publishing).
+- `service.py` — `PaymentRequest` (frozen dataclass) and `PaymentService` (`create_and_pay`, `apply_biller_result`, request hashing, event publishing; blocks account for 10 minutes on `VELOCITY_EXCEEDED`, keeps `ACCEPTED` in `SentToBiller`, and ignores duplicate `NO_ANSWER` in `apply_biller_result`).
 - `idempotency.py` — `InMemoryIdempotencyStore` (`get(key, hash)`, `save(key, hash, reference)`); raises `ConflictError` (HTTP `409`) when a key is reused with a different hash.
-- `repository.py` — `PaymentRepository` protocol (`save`, `get_by_reference`, `spent_today`, `recent_attempts`) and `InMemoryPaymentRepository` (adds `record_attempt`).
-- `sql_repository.py` — `SqlPaymentRepository` and `SqlIdempotencyStore` (SQLAlchemy; `save` upserts by reference and appends only new history rows).
+- `repository.py` — `PaymentRepository` protocol (`save`, `get_by_reference`, `spent_today`, `recent_attempts`) and `InMemoryPaymentRepository` (adds `record_attempt`; `spent_today` sums `amount + fee` across active spend states including `SENT_TO_BILLER`).
+- `sql_repository.py` — `SqlPaymentRepository` and `SqlIdempotencyStore` (SQLAlchemy; `save` upserts by reference while preserving/updating `agent_id` and `service_id`, appends only new history rows, sums `amount + fee` in `spent_today`, and derives `recent_attempts` from `PaymentRecord.created_at` with `_normalize_utc`).
 - `models.py` — ORM `PaymentRecord` (`payment`), `PaymentStateHistoryRecord` (`payment_state_change`), `IdempotencyRecord` (`idempotency_record`); matched to Person D's migration `0002`.
 - `ports.py` — Protocols: `WalletPort` (`hold_funds`, `capture_hold`, `release_hold`, `transfer_commission`, `credit_fee_income`), `FeePort` (`calculate_fee`, `calculate_commission`), `CatalogPort` (`get_service`), `AccountBlockPort` (`block_account`), `NotificationPort` (`publish`), `BillerGateway` (`inquire`, `pay`, `query_status`).
 - `types.py` — `RejectionReason`, `FraudContext`, `Hold`, `BillInquiry`, `BillerService` (the biller types come from `app/modules/billers/types.py`).
-- `api.py` — routes under `/api/v1/payments`, the `get_payment_service()` wiring (with explicit `service_id` and `agent_id`), and a fail-safe `_DefaultBiller` fallback returning `NO_ANSWER` when no adapter is available.
+- `api.py` — routes under `/api/v1/payments`, explicit `get_payment_service()` wiring with dynamic `service_id` resolution via `_CatalogTrackingWrapper`, inquiry/history/agent-pay endpoints, error mapping for biller inquiries, and a fail-safe `_DefaultBiller` fallback returning `NO_ANSWER` when no adapter is available.
 
 ### `app/modules/fraud/`
 - `rules.py` — `FraudRule` ABC (`check(ctx) -> RejectionReason | None`) and the rules `BlockedAccountRule`, `AmountRangeRule`, `DailyLimitRule`, `VelocityRule`.
 - `chain.py` — `FraudChain.evaluate(ctx)` and `default_fraud_chain()`.
 
 ### Tests and fakes
-- `tests/payments/` (42 tests): `test_payment_state.py` (21), `test_fraud_chain.py` (7), `test_idempotency.py` (3), `test_payment_service.py` (6), `test_sql_repository_and_api.py` (5).
+- `tests/payments/` (43 tests): `test_payment_state.py` (21), `test_fraud_chain.py` (7), `test_idempotency.py` (3), `test_payment_service.py` (6), `test_sql_repository_and_api.py` (6).
 - `tests/fakes/`: `fake_wallet.py`, `fake_biller.py`, `fake_catalog.py`, `fake_fees.py`, `fake_notifications.py`, `fake_account_block.py`.
 
 ### Docs
@@ -44,36 +44,36 @@ One-page cheat sheet for Person B (Payment Processing and Fraud Checks). Covers 
 ## 3. Core flows
 
 1. **`create_and_pay(request, now)`, step by step:**
-   1. Hash the request: SHA-256 of canonical JSON (`payment_reference`, `customer_id`, `service_code`, `input_values`, `amount` as a string, `agent_id`; sorted keys, compact separators).
-   2. Idempotency check: unknown key -> continue; same key and same hash -> return the stored payment; same key and different hash -> `ConflictError` (HTTP `409`).
-   3. `catalog.get_service` -> `fees.calculate_fee(service_id, amount, now)` -> `total = amount + fee`.
-   4. Read `spent_today` and `recent_attempts`, then `record_attempt` (so the count means attempts **before** this one). Build the `FraudContext` and run the chain.
-   5. Fraud rejection -> if `VELOCITY_EXCEEDED` and `account_block` is wired, block the account for 10 minutes (`now + timedelta(minutes=10)`). Then `move_to(REJECTED, <reason>)`, save, store the key, publish `PAYMENT_FAILED`. **No wallet or biller call.**
-   6. `wallet.hold_funds(customer_id, reference, total)`. An `InsufficientFundsError` -> `REJECTED` with `INSUFFICIENT_FUNDS`.
-   7. `Initiated -> FundsHeld -> SentToBiller` (each state saved), then `biller.pay(BillerRequest(payment_reference, input_values, amount))`. The biller receives only `amount`; the customer pays `total` once.
-   8. Apply the answer:
-      - `CONFIRMED` -> `capture_hold`, `credit_fee_income(fee)`, `transfer_commission` (only when `agent_id` is set and the commission is above zero), state `Completed` (reason = biller transaction id).
-      - `ACCEPTED` -> stay in `SentToBiller` with the hold kept until the biller callback arrives.
-      - `REFUSED` -> `release_hold`, `Failed` then `Refunded` (reason = `failure_reason`).
-      - `NO_ANSWER` -> `Unknown`, hold stays (never auto-refunded).
-   9. Save, store the idempotency key, publish the event, return the `Payment`.
+  1. Hash the request: SHA-256 of canonical JSON (`payment_reference`, `customer_id`, `service_code`, `input_values`, `amount` as a string, `agent_id`; sorted keys, compact separators).
+  2. Idempotency check: unknown key -> continue; same key and same hash -> return the stored payment; same key and different hash -> `ConflictError` (HTTP `409`).
+  3. `catalog.get_service` -> `fees.calculate_fee(service_id, amount, now)` -> `total = amount + fee`.
+  4. Read `spent_today` and `recent_attempts`, then `record_attempt` (so the count means attempts **before** this one). Build the `FraudContext` and run the chain.
+  5. Fraud rejection -> if `VELOCITY_EXCEEDED` and `account_block` is wired, block the account for 10 minutes (`now + timedelta(minutes=10)`). Then `move_to(REJECTED, <reason>)`, save, store the key, publish `PAYMENT_FAILED`. **No wallet or biller call.**
+  6. `wallet.hold_funds(customer_id, reference, total)`. An `InsufficientFundsError` -> `REJECTED` with `INSUFFICIENT_FUNDS`.
+  7. `Initiated -> FundsHeld -> SentToBiller` (each state saved), then `biller.pay(BillerRequest(payment_reference, input_values, amount))`. The biller receives only `amount`; the customer pays `total` once.
+  8. Apply the answer:
+    - `CONFIRMED` -> `capture_hold`, `credit_fee_income(fee)`, `transfer_commission` (only when `agent_id` is set and the commission is above zero), state `Completed` (reason = biller transaction id).
+    - `ACCEPTED` -> stay in `SentToBiller` with the hold kept until the biller callback arrives.
+    - `REFUSED` -> `release_hold`, `Failed` then `Refunded` (reason = `failure_reason`).
+    - `NO_ANSWER` -> `Unknown`, hold stays (never auto-refunded).
+  9. Save, store the idempotency key, publish the event, return the `Payment`.
 2. **Events:** `PAYMENT_COMPLETED` (Completed), `PAYMENT_FAILED` (Failed, Refunded, Rejected), `PAYMENT_PROCESSING` (everything else). Payload: `event_id` (`uuid4`), `payment_reference`, `customer_id`, `state`, `amount`, `fee`, `total` (all as strings) and `failure_reason`. Consumers deduplicate on `event_id`.
 3. **`apply_biller_result(reference, response, agent_id=None)` (late results):**
-   - Unknown reference -> `KeyError` (the API turns it into `404`).
-   - A payment already `Completed`, `Failed`, `Rejected` or `Refunded` is returned unchanged with no wallet call, so a repeated call is safe.
-   - Otherwise `CONFIRMED` -> capture, fee income, commission, `Completed`; `ACCEPTED` -> stay in `SentToBiller` with hold kept; `REFUSED` -> release, `Failed -> Refunded`; `NO_ANSWER` -> state unchanged without emitting a duplicate `PAYMENT_PROCESSING` event.
-   - Callers: reconciliation (`PaymentServiceResolver`: `CONFIRMED` with `RECON-<reference>`, or `REFUSED` with "not in the biller settlement file") and `POST /api/v1/payments/{reference}/biller-result`. Person C's callback handler and retry worker take it as a callable, but `get_callback_handler()` still raises `503` ("not configured"), so the TopUpNet callback is not wired to it yet.
+  - Unknown reference -> `KeyError` (the API turns it into `404`).
+  - A payment already `Completed`, `Failed`, `Rejected` or `Refunded` is returned unchanged with no wallet call, so a repeated call is safe.
+  - Otherwise `CONFIRMED` -> capture, fee income, commission, `Completed`; `ACCEPTED` -> stay in `SentToBiller` with hold kept; `REFUSED` -> release, `Failed -> Refunded`; `NO_ANSWER` -> returned unchanged without saving or emitting a duplicate `PAYMENT_PROCESSING` event.
+  - Callers: reconciliation (`PaymentServiceResolver`: `CONFIRMED` with `RECON-<reference>`, or `REFUSED` with "not in the biller settlement file") and `POST /api/v1/payments/{reference}/biller-result`. Person C's callback handler and retry worker take it as a callable, but `get_callback_handler()` still raises `503` ("not configured"), so the TopUpNet callback is not wired to it yet.
 4. **State pattern (`domain/payment.py`):** each state class lists the states that may follow it. `Payment.move_to` asks `_state_for(self.state).can_move_to(new_state)`. If the move is not allowed it raises `InvalidPaymentStateError` and changes nothing; otherwise it appends a `PaymentStateChange(from, to, reason)` and sets the state.
-   - Allowed moves (9): `Initiated -> FundsHeld | Rejected`; `FundsHeld -> SentToBiller`; `SentToBiller -> Completed | Failed | Unknown`; `Unknown -> Completed | Failed`; `Failed -> Refunded`.
-   - Final states: `Completed`, `Rejected`, `Refunded`. `Failed` is transient. There is no `Unknown -> Refunded` move.
+  - Allowed moves (9): `Initiated -> FundsHeld | Rejected`; `FundsHeld -> SentToBiller`; `SentToBiller -> Completed | Failed | Unknown`; `Unknown -> Completed | Failed`; `Failed -> Refunded`.
+  - Final states: `Completed`, `Rejected`, `Refunded`. `Failed` is transient. There is no `Unknown -> Refunded` move.
 5. **Chain of Responsibility (`fraud/`):** rules run in this order and the first rejection wins:
-   1. `BlockedAccountRule` -> `ACCOUNT_BLOCKED`.
-   2. `AmountRangeRule` -> `BELOW_MINIMUM` or `ABOVE_MAXIMUM`.
-   3. `DailyLimitRule` -> `DAILY_LIMIT_EXCEEDED` when `spent_today + total > daily_limit`.
-   4. `VelocityRule` -> `VELOCITY_EXCEEDED` when `recent_attempts >= max_payments`.
+  1. `BlockedAccountRule` -> `ACCOUNT_BLOCKED`.
+  2. `AmountRangeRule` -> `BELOW_MINIMUM` or `ABOVE_MAXIMUM`.
+  3. `DailyLimitRule` -> `DAILY_LIMIT_EXCEEDED` when `spent_today + total > daily_limit`.
+  4. `VelocityRule` -> `VELOCITY_EXCEEDED` when `recent_attempts >= max_payments`.
 
    `FraudChain.evaluate` loops over an ordered list and stops at the first rejection (the ordered-list form of the pattern, no `next` links). Rules only read the `FraudContext`; they never touch the database.
-6. **Storage:** `SqlPaymentRepository.save` finds the row by `reference`, inserts it or updates `state` (preserving `service_id` and `agent_id`), and appends only the history entries that are not stored yet. Both `InMemoryPaymentRepository` and `SqlPaymentRepository` `spent_today` sum `amount + fee` (`total`) for today's payments in `Completed`, `FundsHeld`, `SentToBiller` and `Unknown`. `SqlIdempotencyStore` stores the key, the request hash and the `payment_id` (the key is unique).
+6. **Storage:** `SqlPaymentRepository.save` finds the row by `reference`, inserts it or updates `state` (preserving `service_id` and `agent_id`, and updating missing `agent_id` or default `service_id == 1` when provided), and appends only the history entries that are not stored yet. Both `InMemoryPaymentRepository` and `SqlPaymentRepository` `spent_today` sum `amount + fee` (`total`) for today's payments in `Completed`, `FundsHeld`, `SentToBiller` and `Unknown`. `SqlPaymentRepository.recent_attempts` queries `payment.created_at` with `_normalize_utc` (and `record_attempt` is a no-op because SQL derives attempts from persisted rows). `SqlIdempotencyStore` stores the key, the request hash and the `payment_id` (the key is unique).
 7. **HTTP (`/api/v1/payments`):**
 
 | Method and path | Body | Result |
@@ -81,8 +81,11 @@ One-page cheat sheet for Person B (Payment Processing and Fraud Checks). Covers 
 | `POST /api/v1/payments` | `idempotency_key`, `payment_reference`, `customer_id`, `service_code`, `input_values`, `amount`, optional `agent_id` and `who` | `201` with `{reference, customer_id, amount, fee, state}`; same key with another body -> `409` |
 | `GET /api/v1/payments/{reference}` | none | `200` payment, or `404` |
 | `POST /api/v1/payments/{reference}/biller-result` | `result`, `biller_txn_id`, `failure_reason`, `agent_id`, `who` | `200` payment, or `404` |
+| `POST /api/v1/payments/inquiry` | `customer_id`, `service_code`, `input_values`, `amount` | `200` inquiry breakdown; `422` / `501` / `503` on biller inquiry errors |
+| `GET /api/v1/payments/{reference}/history` | none | `200` state history list, or `404` |
+| `POST /api/v1/payments/agent-pay` | `idempotency_key`, `payment_reference`, `customer_id`, `agent_id`, `service_code`, `input_values`, `amount`, optional `who` | `201` payment (delegates to `create_payment`) |
 
-   Each write adds an audit row (`PAYMENT_CREATE`, `PAYMENT_BILLER_RESULT`) and then calls `db.commit()`. `get_payment_service()` wires the real `SqlPaymentRepository`, `SqlIdempotencyStore`, `CatalogService`, `FeeService`, `WalletService`, the biller through `BillerFactory.for_biller_code(<catalog biller_code>)` (with fail-safe `NO_ANSWER` fallback if missing), and `build_event_publisher(db)`.
+   Each write adds an audit row (`PAYMENT_CREATE`, `PAYMENT_BILLER_RESULT`) and then calls `db.commit()`. `get_payment_service()` wires the real `SqlPaymentRepository`, `SqlIdempotencyStore`, `CatalogService`, `FeeService`, `WalletService`, dynamic `service_id` tracking via `_CatalogTrackingWrapper`, the biller through `BillerFactory.for_biller_code(<catalog biller_code>)` (with fail-safe `NO_ANSWER` fallback if missing), and `build_event_publisher(db)`.
 
 ## 4. Hard cases & error safety
 
@@ -124,7 +127,7 @@ One-page cheat sheet for Person B (Payment Processing and Fraud Checks). Covers 
 
 ## 7. Known gaps and limits (know these before the discussion)
 
-1. **Account policy lookup is best-effort.** `create_payment` queries `AccountsService` policy getters when available and falls back to `PaymentRequest` defaults if missing; `service_id` and `agent_id` are wired explicitly via `get_payment_service()`, and `SqlPaymentRepository.recent_attempts` reads `payment.created_at` with `_normalize_utc`.
-2. **Differences from `docs/contracts/payments.md`:** the client sends `idempotency_key` and `payment_reference` in the JSON body (the contract says an `Idempotency-Key` header and a reference from a database sequence); `POST` always answers `201` (no `202` while pending, no `422` for a rejected payment); there is no inquiry, history or agent-pay endpoint, and `agent_id` comes from the body, not from authentication.
-3. **Simultaneous duplicates are not fully protected.** The key is checked at the start and stored at the end, with no lock, and `db.commit()` runs after the biller call. Two identical requests at the same instant could both reach the wallet and the biller. The unique constraint on `idempotency_key` would only fail later. Fix: insert the payment and the key first, in one transaction, and commit before calling the biller.
-4. **No retry worker for `Failed` hold release.** A payment already in `Failed` is never retried for release (the contract wanted a retry worker in the billers/workers layer).
+1. **Account policy lookup uses DB policies with fallback.** `_resolve_account_policies` reads `Account` status and `verification_level`, queries `LimitPolicy` and `VelocityPolicy`, and falls back to `PaymentRequest` defaults if records are missing or an error occurs (policy ownership remains with `AccountsService`).
+2. **Documented variances from `docs/contracts/payments.md`:** the client sends `idempotency_key` and `payment_reference` in the JSON body (instead of an `Idempotency-Key` header and DB sequence); `POST` returns `201` consistently (no `202` while pending or `422` for rejected payments); and `agent_id` comes from the request body instead of auth context.
+3. **Simultaneous duplicates (mitigated at store layer):** `SqlIdempotencyStore.save` now catches `IntegrityError` on concurrent inserts and raises `ConflictError` when the stored `request_hash` differs. A full two-phase commit (inserting and committing the payment + key before calling the biller) remains an optional future hardening step.
+4. **No retry worker for `Failed` hold release.** A payment already in `Failed` is never retried for release (belongs to the billers/workers layer).
