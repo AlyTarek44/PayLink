@@ -349,3 +349,73 @@ def test_payments_api_unknown_customer_is_404():
         assert response.json()["error"] == "ACCOUNT_NOT_FOUND"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_payments_api_inquiry_returns_fee_total_and_biller_amount(monkeypatch):
+    from app.modules.billers.factory import BillerFactory
+
+    adapter = _ScriptedAdapter()
+    monkeypatch.setattr(BillerFactory, "for_biller_code", lambda self, code: adapter)
+    db = _session()
+    _seed_payment_fixture(db, customer_id=7, balance=Decimal("1000.00"))
+    try:
+        client = _client_with_session(db)
+
+        response = client.post(
+            "/api/v1/payments/inquiry",
+            json={
+                "customer_id": 7,
+                "service_code": "AQUA_CO",
+                "input_values": {"customer_number": "1001"},
+                "amount": 150,
+            },
+        )
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["amount_due"] == "150.00"
+        assert Decimal(body["fee"]) == Decimal("2.50")
+        assert Decimal(body["total"]) == Decimal("152.50")
+        assert Decimal(body["biller_amount"]) == Decimal("150.00")
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_payments_api_amount_is_normalised_to_two_decimals(monkeypatch):
+    from app.modules.billers.factory import BillerFactory
+
+    adapter = _ScriptedAdapter(BillerResponse(result=BillerResult.CONFIRMED, biller_txn_id="AQ-1"))
+    monkeypatch.setattr(BillerFactory, "for_biller_code", lambda self, code: adapter)
+    db = _session()
+    _seed_payment_fixture(db, customer_id=7, balance=Decimal("1000.00"))
+    try:
+        client = _client_with_session(db)
+
+        three_places = client.post(
+            "/api/v1/payments",
+            json={
+                "idempotency_key": "money-1",
+                "payment_reference": "PAY-MONEY-1",
+                "customer_id": 7,
+                "service_code": "AQUA_CO",
+                "input_values": {"customer_number": "1001"},
+                "amount": "150.005",
+            },
+        )
+        whole_number = client.post(
+            "/api/v1/payments",
+            json={
+                "idempotency_key": "money-2",
+                "payment_reference": "PAY-MONEY-2",
+                "customer_id": 7,
+                "service_code": "AQUA_CO",
+                "input_values": {"customer_number": "1001"},
+                "amount": 150,
+            },
+        )
+
+        assert three_places.status_code == 422
+        assert whole_number.status_code == 201
+        assert whole_number.json()["amount"] == "150.00"
+    finally:
+        app.dependency_overrides.clear()
