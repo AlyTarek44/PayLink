@@ -11,6 +11,7 @@ class BillerSettings:
     aquaco_base_url: str = "http://mock-billers:8001"
     topupnet_base_url: str = "http://mock-billers:8001"
     topupnet_callback_url: str = "http://api:8000/api/v1/callbacks/topupnet"
+    topupnet_callback_token: str = ""
     retry_delays_seconds: tuple[int, ...] = (60, 300, 900)
     electroco_v2_secret: str = ""
     netco_batch_dir: str = "data/netco"
@@ -67,6 +68,7 @@ def load_biller_settings() -> BillerSettings:
         os.getenv("BILLER_RETRY_DELAYS_SECONDS", "60,300,900")
     )
     netco_batch_dir = os.getenv("NETCO_BATCH_DIR", "data/netco").strip() or "data/netco"
+    topupnet_callback_token = os.getenv("TOPUPNET_CALLBACK_TOKEN", "").strip()
 
     return BillerSettings(
         timeout_seconds=timeout_seconds,
@@ -78,4 +80,5 @@ def load_biller_settings() -> BillerSettings:
         retry_delays_seconds=retry_delays_seconds,
         electroco_v2_secret=electroco_v2_secret,
         netco_batch_dir=netco_batch_dir,
+        topupnet_callback_token=topupnet_callback_token,
     )

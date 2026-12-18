@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from app.core.errors import PayLinkError
 from app.modules.accounts.api import router as accounts_router
 from app.modules.audit.api import router as audit_router
+from app.modules.billers.api import router as billers_router
 from app.modules.catalog.api import admin_router as catalog_admin_router  # Person D
 from app.modules.catalog.api import public_router as catalog_router  # Person D
 from app.modules.fees.api import router as fees_router
@@ -26,6 +27,7 @@ def handle_paylink_error(_request: Request, exc: PayLinkError) -> JSONResponse:
     )
 
 
+app.include_router(billers_router)
 app.include_router(accounts_router)
 app.include_router(fees_router)
 app.include_router(audit_router)
