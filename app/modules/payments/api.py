@@ -3,14 +3,16 @@
 from collections.abc import Callable
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.broker.factory import build_event_publisher  # Person D: wires Notifications
 from app.core.database import get_db
+from app.core.errors import NotFoundError, PayLinkError
+from app.modules.accounts.accounts_service import AccountsService
 from app.modules.accounts.wallet_service import WalletService
 from app.modules.audit.service import AuditService
 from app.modules.billers.errors import (
@@ -24,9 +26,10 @@ from app.modules.billers.types import BillerRequest, BillerResponse, BillerResul
 from app.modules.catalog.service import CatalogService
 from app.modules.fees.service import FeeService
 from app.modules.fraud.chain import default_fraud_chain
-from app.modules.payments.domain.payment import Payment
+from app.modules.payments.domain.payment import Payment, PaymentState
 from app.modules.payments.idempotency import InMemoryIdempotencyStore
 from app.modules.payments.ports import (
+    AccountBlockPort,
     BillerGateway,
     CatalogPort,
     FeePort,
@@ -67,7 +70,10 @@ class PaymentOut(BaseModel):
     customer_id: int
     amount: Decimal
     fee: Decimal
+    total: Decimal
     state: str
+    rejection_reason: str | None = None
+    failure_reason: str | None = None
 
 
 class InquiryIn(BaseModel):
@@ -171,13 +177,34 @@ class _FactoryBillerGateway(BillerGateway):
 
 
 def _payment_out(payment: Payment) -> PaymentOut:
+    rejection_reason = (
+        payment.history[-1].reason
+        if payment.state == PaymentState.REJECTED and payment.history
+        else None
+    )
+    failure_reason = next(
+        (c.reason for c in reversed(payment.history) if c.to_state == PaymentState.FAILED),
+        None,
+    )
     return PaymentOut(
         reference=payment.reference,
         customer_id=payment.customer_id,
         amount=payment.amount,
         fee=payment.fee,
+        total=payment.amount + payment.fee,
         state=payment.state.value,
+        rejection_reason=rejection_reason,
+        failure_reason=failure_reason,
     )
+
+
+# 202 tells the client the payment is still being processed (brief hard case 2).
+_PENDING_STATES = {PaymentState.SENT_TO_BILLER, PaymentState.UNKNOWN}
+
+_CREATE_RESPONSES: dict[int | str, dict[str, object]] = {
+    200: {"model": PaymentOut, "description": "Replay: the same idempotency key and body"},
+    202: {"model": PaymentOut, "description": "Accepted: the biller has not answered yet"},
+}
 
 
 def get_payment_service(
@@ -190,6 +217,7 @@ def get_payment_service(
     catalog: CatalogPort | None = None,
     biller: BillerGateway | None = None,
     notifications: NotificationPort | None = None,
+    account_block: AccountBlockPort | None = None,
 ) -> PaymentService:
     if db is not None:
         idempotency = SqlIdempotencyStore(db)
@@ -211,6 +239,9 @@ def get_payment_service(
         # Person D: events go to Notifications (in-process or Redis, see EVENT_BUS).
         if notifications is None:
             notifications = build_event_publisher(db)
+        # Velocity breaches block the account through Accounts (FR-19).
+        if account_block is None:
+            account_block = AccountsService(db)
     else:
         repository = InMemoryPaymentRepository()
         idempotency = InMemoryIdempotencyStore()
@@ -228,6 +259,7 @@ def get_payment_service(
         catalog=resolved_catalog,
         biller=resolved_biller,
         notifications=notifications,
+        account_block=account_block,
     )
 
 
@@ -278,60 +310,59 @@ class _DefaultBiller(BillerGateway):
         )
 
 
+class _AccountPolicies(NamedTuple):
+    is_blocked: bool
+    min_payment: Decimal
+    max_payment: Decimal
+    daily_limit: Decimal
+    max_payments: int
+    velocity_window_seconds: int
+    velocity_block_minutes: int
+
+
 def _resolve_account_policies(
     db: Session,
     customer_id: int,
-) -> tuple[bool, Decimal, Decimal, Decimal, int, int]:
-    from sqlalchemy import select
+    now: datetime,
+) -> _AccountPolicies:
+    """Read the customer's block status, limits and velocity policy from configuration.
 
-    from app.modules.accounts.accounts_service import AccountsService
-    from app.modules.accounts.models import LimitPolicy, VelocityPolicy, VerificationLevel
-
-    is_blocked = False
-    min_payment = Decimal("1.00")
-    max_payment = Decimal("100000.00")
-    daily_limit = Decimal("250000.00")
-    max_payments = 10
-    velocity_window_seconds = 3600
-
+    Fails closed: an unknown customer is a 404, and missing limit or velocity configuration
+    refuses the payment (503) instead of paying with looser code values.
+    """
+    accounts = AccountsService(db)
+    account = accounts.get_account(customer_id)
+    # Accounts without a level (agents, rows created directly) get the basic limits (FR-1).
+    level_str = account.verification_level or "BASIC"
     try:
-        account = AccountsService(db).get_account(customer_id)
-        status_val = getattr(account, "status", "")
-        status_str = status_val.value if hasattr(status_val, "value") else str(status_val)
-        is_blocked = status_str.upper() in {"BLOCKED", "SUSPENDED", "FROZEN"}
+        limit_policy = accounts.get_limit_policy(level_str)
+        velocity_policy = accounts.get_velocity_policy()
+    except NotFoundError as exc:
+        raise PayLinkError(
+            f"Payment limits are not configured: {exc.message}",
+            code="POLICY_NOT_CONFIGURED",
+            status_code=503,
+        ) from exc
 
-        level_val = getattr(account, "verification_level", VerificationLevel.BASIC.value)
-        level_str = level_val.value if hasattr(level_val, "value") else str(level_val)
-        limit_policy = db.scalar(
-            select(LimitPolicy).where(LimitPolicy.verification_level == level_str)
-        )
-        if limit_policy is not None:
-            min_payment = Decimal(str(limit_policy.min_payment))
-            max_payment = Decimal(str(limit_policy.max_payment))
-            daily_limit = Decimal(str(limit_policy.daily_limit))
-    except Exception:
-        pass
-
-    try:
-        velocity_policy = db.scalar(select(VelocityPolicy))
-        if velocity_policy is not None:
-            max_payments = int(velocity_policy.max_payments)
-            velocity_window_seconds = int(velocity_policy.window_seconds)
-    except Exception:
-        pass
-
-    return (
-        is_blocked,
-        min_payment,
-        max_payment,
-        daily_limit,
-        max_payments,
-        velocity_window_seconds,
+    return _AccountPolicies(
+        # is_blocked checks blocked_until, so a velocity block ends by itself.
+        is_blocked=accounts.is_blocked(customer_id, now),
+        min_payment=Decimal(str(limit_policy.min_payment)),
+        max_payment=Decimal(str(limit_policy.max_payment)),
+        daily_limit=Decimal(str(limit_policy.daily_limit)),
+        max_payments=int(velocity_policy.max_payments),
+        velocity_window_seconds=int(velocity_policy.window_seconds),
+        velocity_block_minutes=int(velocity_policy.block_minutes),
     )
 
 
-@router.post("", response_model=PaymentOut, status_code=status.HTTP_201_CREATED)
-def create_payment(payload: CreatePaymentIn, db: DbSession) -> PaymentOut:
+@router.post(
+    "",
+    response_model=PaymentOut,
+    status_code=status.HTTP_201_CREATED,
+    responses=_CREATE_RESPONSES,
+)
+def create_payment(payload: CreatePaymentIn, db: DbSession, response: Response) -> PaymentOut:
     service_id = 1
     try:
         svc_info = CatalogService(db).get_service(payload.service_code)
@@ -340,27 +371,32 @@ def create_payment(payload: CreatePaymentIn, db: DbSession) -> PaymentOut:
         service_id = 1
 
     service = get_payment_service(db, service_id=service_id, agent_id=payload.agent_id)
-    is_blocked, min_payment, max_payment, daily_limit, max_payments, velocity_window_seconds = (
-        _resolve_account_policies(db, payload.customer_id)
+    now = datetime.now(timezone.utc)
+    policies = _resolve_account_policies(db, payload.customer_id, now)
+    request = PaymentRequest(
+        idempotency_key=payload.idempotency_key,
+        payment_reference=payload.payment_reference,
+        customer_id=payload.customer_id,
+        service_code=payload.service_code,
+        input_values=payload.input_values,
+        amount=payload.amount,
+        is_blocked=policies.is_blocked,
+        min_payment=policies.min_payment,
+        max_payment=policies.max_payment,
+        daily_limit=policies.daily_limit,
+        max_payments=policies.max_payments,
+        velocity_window_seconds=policies.velocity_window_seconds,
+        velocity_block_minutes=policies.velocity_block_minutes,
+        agent_id=payload.agent_id,
     )
-    payment = service.create_and_pay(
-        PaymentRequest(
-            idempotency_key=payload.idempotency_key,
-            payment_reference=payload.payment_reference,
-            customer_id=payload.customer_id,
-            service_code=payload.service_code,
-            input_values=payload.input_values,
-            amount=payload.amount,
-            is_blocked=is_blocked,
-            min_payment=min_payment,
-            max_payment=max_payment,
-            daily_limit=daily_limit,
-            max_payments=max_payments,
-            velocity_window_seconds=velocity_window_seconds,
-            agent_id=payload.agent_id,
-        ),
-        now=datetime.now(timezone.utc),
-    )
+    replay = service.find_replay(request)
+    if replay is not None:
+        response.status_code = status.HTTP_200_OK
+        return _payment_out(replay)
+
+    payment = service.create_and_pay(request, now=now)
+    if payment.state in _PENDING_STATES:
+        response.status_code = status.HTTP_202_ACCEPTED
     AuditService(db).record(
         who=payload.who,
         why="Create payment via API",
@@ -462,8 +498,13 @@ def get_payment_history(payment_reference: str, db: DbSession) -> list[StateChan
     ]
 
 
-@router.post("/agent-pay", response_model=PaymentOut, status_code=status.HTTP_201_CREATED)
-def create_agent_payment(payload: AgentPaymentIn, db: DbSession) -> PaymentOut:
+@router.post(
+    "/agent-pay",
+    response_model=PaymentOut,
+    status_code=status.HTTP_201_CREATED,
+    responses=_CREATE_RESPONSES,
+)
+def create_agent_payment(payload: AgentPaymentIn, db: DbSession, response: Response) -> PaymentOut:
     return create_payment(
         CreatePaymentIn(
             idempotency_key=payload.idempotency_key,
@@ -476,4 +517,5 @@ def create_agent_payment(payload: AgentPaymentIn, db: DbSession) -> PaymentOut:
             who=payload.who,
         ),
         db,
+        response,
     )

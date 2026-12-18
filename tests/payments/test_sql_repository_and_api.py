@@ -11,7 +11,7 @@ from app.core.seed import seed_money_config
 from app.main import app
 from app.modules.accounts.models import Account, AccountStatus, AccountType, TopUpMethod, Wallet
 from app.modules.accounts.wallet_service import WalletService
-from app.modules.billers.types import BillerResult
+from app.modules.billers.types import BillerResponse, BillerResult
 from app.modules.catalog.service import CatalogService
 from app.modules.payments.domain.payment import Payment, PaymentState
 from app.modules.payments.sql_repository import SqlIdempotencyStore, SqlPaymentRepository
@@ -200,7 +200,8 @@ def test_payments_api_idempotency_conflict_returns_409():
                 "amount": "100.00",
             },
         )
-        assert first.status_code == 201
+        # 201 when the biller answers, 202 while it is unreachable (no mock biller here).
+        assert first.status_code in {201, 202}
 
         conflict = client.post(
             "/api/v1/payments",
@@ -246,5 +247,105 @@ def test_payments_api_apply_biller_result_transitions_payment():
         )
         assert resp.status_code == 200
         assert resp.json()["state"] == "Completed"
+    finally:
+        app.dependency_overrides.clear()
+
+
+class _ScriptedAdapter:
+    """Answers each payment with the next scripted result."""
+
+    def __init__(self, *responses: BillerResponse) -> None:
+        self._responses = list(responses)
+
+    def inquire(self, inquiry):
+        return Decimal("150.00")
+
+    def pay(self, request):
+        return self._responses.pop(0)
+
+    def query_status(self, reference):
+        return BillerResponse(result=BillerResult.NO_ANSWER)
+
+
+def _pay(client: TestClient, key: str, reference: str, amount: str = "150.00"):
+    return client.post(
+        "/api/v1/payments",
+        json={
+            "idempotency_key": key,
+            "payment_reference": reference,
+            "customer_id": 7,
+            "service_code": "AQUA_CO",
+            "input_values": {"customer_number": "1001"},
+            "amount": amount,
+        },
+    )
+
+
+def test_payments_api_status_codes_and_reasons(monkeypatch):
+    from app.modules.billers.factory import BillerFactory
+
+    adapter = _ScriptedAdapter(
+        BillerResponse(result=BillerResult.NO_ANSWER),
+        BillerResponse(result=BillerResult.REFUSED, failure_reason="AQ_ERR_OVERPAY"),
+    )
+    monkeypatch.setattr(BillerFactory, "for_biller_code", lambda self, code: adapter)
+    db = _session()
+    _seed_payment_fixture(db, customer_id=7, balance=Decimal("1000.00"))
+    try:
+        client = _client_with_session(db)
+
+        pending = _pay(client, "codes-1", "PAY-CODES-1")
+        assert pending.status_code == 202
+        assert pending.json()["state"] == "Unknown"
+        assert Decimal(pending.json()["total"]) == Decimal("152.50")
+
+        replay = _pay(client, "codes-1", "PAY-CODES-1")
+        assert replay.status_code == 200
+        assert replay.json() == pending.json()
+
+        refused = _pay(client, "codes-2", "PAY-CODES-2")
+        assert refused.status_code == 201
+        assert refused.json()["state"] == "Refunded"
+        assert refused.json()["failure_reason"] == "AQ_ERR_OVERPAY"
+
+        rejected = _pay(client, "codes-3", "PAY-CODES-3", amount="1.00")
+        assert rejected.status_code == 201
+        assert rejected.json()["state"] == "Rejected"
+        assert rejected.json()["rejection_reason"] == "BELOW_MINIMUM"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_payments_api_refuses_when_limits_are_not_configured():
+    from sqlalchemy import delete, func, select
+
+    from app.modules.accounts.models import LimitPolicy
+    from app.modules.payments.models import PaymentRecord
+
+    db = _session()
+    _seed_payment_fixture(db, customer_id=7, balance=Decimal("1000.00"))
+    db.execute(delete(LimitPolicy))
+    db.commit()
+    try:
+        client = _client_with_session(db)
+
+        response = _pay(client, "no-limits-1", "PAY-NO-LIMITS-1")
+
+        assert response.status_code == 503
+        assert response.json()["error"] == "POLICY_NOT_CONFIGURED"
+        assert db.scalar(select(func.count()).select_from(PaymentRecord)) == 0
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_payments_api_unknown_customer_is_404():
+    db = _session()
+    try:
+        client = _client_with_session(db)
+
+        response = _pay(client, "ghost-1", "PAY-GHOST-1")
+
+        assert response.status_code == 404
+        assert response.json()["error"] == "ACCOUNT_NOT_FOUND"
     finally:
         app.dependency_overrides.clear()

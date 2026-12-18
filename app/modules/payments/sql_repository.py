@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.errors import ConflictError
@@ -14,6 +15,7 @@ from app.modules.payments.models import (
     PaymentRecord,
     PaymentStateHistoryRecord,
 )
+from app.modules.payments.repository import DuplicatePaymentError
 
 ACTIVE_SPEND_STATES = {
     PaymentState.COMPLETED,
@@ -61,6 +63,54 @@ class SqlPaymentRepository:
         self._service_id = service_id
         self._agent_id = agent_id
 
+    def _reference_exists(self, payment_reference: str) -> bool:
+        stmt = select(PaymentRecord.id).where(PaymentRecord.reference == payment_reference)
+        return self._db.scalar(stmt) is not None
+
+    def _insert(
+        self,
+        payment: Payment,
+        rejection_reason: str | None = None,
+        failure_reason: str | None = None,
+    ) -> None:
+        record = PaymentRecord(
+            reference=payment.reference,
+            customer_id=payment.customer_id,
+            agent_id=self._agent_id,
+            service_id=self._service_id() if callable(self._service_id) else self._service_id,
+            amount=payment.amount,
+            fee=payment.fee,
+            state=payment.state.value,
+            rejection_reason=rejection_reason,
+            failure_reason=failure_reason,
+            history=[
+                PaymentStateHistoryRecord(
+                    from_state=change.from_state.value if change.from_state else None,
+                    to_state=change.to_state.value,
+                    reason=change.reason,
+                )
+                for change in payment.history
+            ],
+        )
+        self._db.add(record)
+
+    def create(self, payment: Payment) -> None:
+        """Insert a new payment row, or raise DuplicatePaymentError (hard case 1).
+
+        The unique index on ``payment.reference`` is the lock: when two identical requests run
+        at the same time on Postgres, the second INSERT waits for the first transaction, then
+        fails with IntegrityError. This is the first write of the payment transaction, so the
+        rollback only discards this INSERT, and the caller can then read the winner's result.
+        """
+        if self._reference_exists(payment.reference):
+            raise DuplicatePaymentError(payment.reference)
+        try:
+            self._insert(payment)
+            self._db.flush()
+        except IntegrityError as exc:
+            self._db.rollback()
+            raise DuplicatePaymentError(payment.reference) from exc
+
     def save(self, payment: Payment) -> None:
         stmt = (
             select(PaymentRecord)
@@ -80,26 +130,7 @@ class SqlPaymentRepository:
         )
 
         if record is None:
-            record = PaymentRecord(
-                reference=payment.reference,
-                customer_id=payment.customer_id,
-                agent_id=self._agent_id,
-                service_id=self._service_id() if callable(self._service_id) else self._service_id,
-                amount=payment.amount,
-                fee=payment.fee,
-                state=payment.state.value,
-                rejection_reason=rejection_reason,
-                failure_reason=failure_reason,
-                history=[
-                    PaymentStateHistoryRecord(
-                        from_state=change.from_state.value if change.from_state else None,
-                        to_state=change.to_state.value,
-                        reason=change.reason,
-                    )
-                    for change in payment.history
-                ],
-            )
-            self._db.add(record)
+            self._insert(payment, rejection_reason, failure_reason)
         else:
             record.state = payment.state.value
             if self._agent_id is not None and record.agent_id is None:
