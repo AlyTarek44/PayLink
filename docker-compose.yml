@@ -82,7 +82,7 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-  
+
   retry-worker:
     profiles: ["broker"]
     image: paylink-api:${PAYLINK_TAG:-latest}
@@ -92,6 +92,8 @@ services:
       REDIS_URL: redis://redis:6379/0
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
 volumes:
