@@ -109,6 +109,8 @@ When two payments arrive simultaneously for the same wallet:
 4. The second transaction runs after the first commits, sees the reduced available balance, and raises `InsufficientFundsError`.
 5. Result: **zero double charges and zero negative balances (NFR-2)**.
 
+Both paths are covered in `tests/hard_cases/test_hard_case_4_concurrency.py`: the local SQLite variant (`WAL` + `BEGIN IMMEDIATE`, since SQLite ignores `FOR UPDATE`) and `test_hard_case_4_simultaneous_payments_postgres` (runs in CI against `TEST_DATABASE_URL` on the migrated schema and asserts that `FOR UPDATE` is emitted in SQL).
+
 ---
 
 ## 5. Seeded Money Configuration (Section 2.6)
@@ -122,3 +124,17 @@ When two payments arrive simultaneously for the same wallet:
   - `INTERNET`: Tiered (`<= 200.00` → `2.00` EGP, `> 200.00` → `4.00` EGP)
 - **Commission rule:** `40%` (`0.4000`) of service fee
 - **System account:** `PayLink System Account` (`account_type=PAYLINK`) with its own wallet.
+
+---
+
+## 6. Out-of-Scope Decisions & Clarifications
+
+### FR-27 (Completed-Payment Refund Requests) vs. Section 2.5 State Diagram
+- **Which wins:** Section 2.5 wins — `Completed`, `Rejected`, and `Refunded` are strictly final states, and a `Completed` payment **never** transitions to `Refunded`. In PayLink, `Failed -> Refunded` refers exclusively to releasing an active hold on a payment the biller refused or never received.
+- **Phase 2 scope:** FR-27 (*"A customer can request a refund of a completed payment; support approves it"*) is priority **Could** (optional) and is **out of scope / not implemented** in Phase 2. The `refund_request` table exists in migration `0002` to stay aligned with the Phase 1 ER diagram, and `LedgerEntryType.REFUND` is reserved, but no refund-request service or REST endpoints are exposed.
+- **Intended future behavior (if implemented):** A post-completion refund would run as a separate `refund_request` workflow (`REQUESTED -> APPROVED / DECLINED`) that appends a new compensating `REFUND` ledger entry (`AVAILABLE +amount`) with its own `audit_record`, leaving the original `payment` row permanently in `Completed`.
+
+### Authentication & Authorization on Admin and Support Endpoints
+- **Phase 2 scope:** Authentication and RBAC middleware are **out of scope** for Phase 2 because the Student Brief does not require login, token issuance, or auth endpoints (and no auth owner was assigned across the team). Consequently, privileged endpoints — including `/accounts/{id}/block`, `/accounts/{id}/unblock`, `/customers/{id}/upgrade`, `/admin/fees/*`, `/admin/promotions`, and `/admin/limits/*` (as well as Person D's `/admin/*` catalog and reconciliation endpoints) — do not enforce caller authentication yet.
+- **What is in place:** The `staff_user` table is seeded with `ADMIN` and `SUPPORT` roles (`app/core/seed.py`), and every privileged write records an immutable `audit_record` with the caller-supplied `who`, optional `staff_user_id`, `occurred_at`, `why`, `action`, and `target_reference` (FR-25).
+- **Production path:** In production, an auth dependency (e.g., JWT/session verification with role checks) would be applied at the router/API-gateway layer in front of all admin and support routes and would populate `who` / `staff_user_id` from the verified principal instead of the request body.
