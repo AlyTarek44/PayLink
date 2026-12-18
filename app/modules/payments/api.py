@@ -108,15 +108,17 @@ class _DefaultBiller(BillerGateway):
 
 
 class _CatalogTrackingWrapper(CatalogPort):
-    """Tracks the most recently looked-up service_code so biller dispatch knows the biller."""
+    """Remembers the last looked-up service so biller dispatch and storage know which one."""
 
     def __init__(self, inner: CatalogPort) -> None:
         self._inner = inner
         self.last_service_code: str | None = None
+        self.last_service_id: int | None = None
 
     def get_service(self, service_code: str) -> BillerService:
         service = self._inner.get_service(service_code)
         self.last_service_code = service_code
+        self.last_service_id = service.service_id
         return service
 
 
@@ -187,10 +189,13 @@ def get_payment_service(
     notifications: NotificationPort | None = None,
 ) -> PaymentService:
     if db is not None:
-        repository = SqlPaymentRepository(db)
         idempotency = SqlIdempotencyStore(db)
         base_catalog = catalog if catalog is not None else CatalogService(db)
         catalog_tracker = _CatalogTrackingWrapper(base_catalog)
+        # The payment is stored with the service it paid (Reconciliation groups by biller).
+        repository = SqlPaymentRepository(
+            db, service_id=lambda: catalog_tracker.last_service_id or 1
+        )
         resolved_catalog: CatalogPort = catalog_tracker
         resolved_fees: FeePort = (
             fees if fees is not None else FeeService(db, service_lookup=CatalogService(db))

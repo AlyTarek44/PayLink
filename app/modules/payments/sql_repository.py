@@ -1,5 +1,6 @@
 """SQLAlchemy implementations of PaymentRepository and idempotency storage."""
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -44,7 +45,14 @@ def _to_domain_payment(record: PaymentRecord) -> Payment:
 class SqlPaymentRepository:
     """SQLAlchemy-backed repository for payments."""
 
-    def __init__(self, db: Session, *, service_id: int = 1, agent_id: int | None = None) -> None:
+    def __init__(
+        self,
+        db: Session,
+        *,
+        service_id: int | Callable[[], int] = 1,
+        agent_id: int | None = None,
+    ) -> None:
+        """``service_id`` is a fixed id, or a function called when a payment is first saved."""
         self._db = db
         self._service_id = service_id
         self._agent_id = agent_id
@@ -73,7 +81,7 @@ class SqlPaymentRepository:
                 reference=payment.reference,
                 customer_id=payment.customer_id,
                 agent_id=self._agent_id,
-                service_id=self._service_id,
+                service_id=self._service_id() if callable(self._service_id) else self._service_id,
                 amount=payment.amount,
                 fee=payment.fee,
                 state=payment.state.value,
