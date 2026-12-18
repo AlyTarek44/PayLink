@@ -30,11 +30,11 @@ Every table has exactly one owning module. Only the owning module may `INSERT`, 
 | **Accounts & Wallet** (`app/modules/accounts/`) | `Account`, `StaffUser`, `Wallet`, `LedgerEntry` (`ledger_entry`), `Hold` (`hold`), `TopUp`, `LimitPolicy`, `VelocityPolicy` | Append-only ledger; `AVAILABLE` and `HELD` balances are always derived by summing `ledger_entry`, never stored as mutable columns. `hold` carries unique `payment_reference` and nullable `payment_id`. |
 | **Fees & Commissions** (`app/modules/fees/`) | `FeeRule`, `FeeTier`, `Promotion`, `CommissionRule`, `Commission` | Single-table `FeeRule` stores `fixed_fee`, `rate`, and `minimum_fee`; tiers stored in `FeeTier`. All money uses exact `DECIMAL(19,2)`. |
 | **Audit** (`app/modules/audit/`) | `audit_record` | Immutable audit log linked 1:1 to every `ledger_entry` (`who`, `occurred_at`, `why`, `action`, `target_reference`). |
-| **Payments** (`app/modules/payments/`) | `payment`, `payment_state_change` | Only `PaymentService` transitions `payment.state` (State pattern) and owns `commit()` / `rollback()`. Late biller and reconciliation outcomes enter through `apply_biller_result()`. |
-| **Catalog** (`app/modules/catalog/`) | `biller`, `biller_service` *(plus input-field metadata)* | Read by Payments via `CatalogService.get_service` and by Fees via `ServiceLookupPort`. |
-| **Biller Integration** (`app/modules/billers/`) | `retry_attempt` *(plus callback dedupe storage)* | Stores `scheduled_at` and `result` for `Unknown` re-queries. Never mutates `payment` or `wallet` tables directly. |
+| **Payments** (`app/modules/payments/`) | `payment`, `payment_state_change`, `idempotency_record`, `bill_inquiry` | Only `PaymentService` transitions `payment.state` (State pattern) and owns `commit()` / `rollback()`. Late biller and reconciliation outcomes enter through `apply_biller_result()`. |
+| **Catalog** (`app/modules/catalog/`) | `biller`, `biller_service`, `input_field` | Read by Payments via `CatalogService.get_service` and by Fees via `ServiceLookupPort`. |
+| **Biller Integration** (`app/modules/billers/`) | `biller_request`, `retry_attempt`, `biller_callback` | Stores `scheduled_at` and `result` for `Unknown` re-queries. Never mutates `payment` or `wallet` tables directly. |
 | **Notifications** (`app/modules/notifications/`) | `notification`, `message_template` | `notification` carries `event_id`, `event`, `payment_reference`, and a unique `(event_id, channel)` constraint for idempotent at-least-once delivery. |
-| **Reconciliation** (`app/modules/reconciliation/`) | Settlement file & difference-report tables | Stores `payment_reference`, `reviewed_by`, and difference types (`FAILED_BUT_IN_FILE`, `COMPLETED_BUT_MISSING`, `NOT_FOUND_IN_PAYLINK`, `AMOUNT_MISMATCH`). `SqlPaymentGateway` is strictly read-only. |
+| **Reconciliation** (`app/modules/reconciliation/`) | `settlement_file`, `settlement_record`, `reconciliation_report`, `reconciliation_difference` | Stores `payment_reference`, `reviewed_by`, and difference types (`FAILED_BUT_IN_FILE`, `COMPLETED_BUT_MISSING`, `NOT_FOUND_IN_PAYLINK`, `AMOUNT_MISMATCH`). `SqlPaymentGateway` is strictly read-only. |
 
 ### Cross-Module Access Rules
 
@@ -47,4 +47,4 @@ Every table has exactly one owning module. Only the owning module may `INSERT`, 
 
 - **Good:** Preserves ACID guarantees for wallet holds, captures, and double-entry ledger entries without distributed transactions; prevents bugs like raw-SQL updates bypassing wallet holds; keeps future service extraction realistic because table ownership is already clean.
 - **Bad:** Because all modules share one PostgreSQL database and schema, write ownership is enforced by convention, ports, and code review rather than separate database users/permissions.
-- **Follow-up:** Any remaining table names inside `migrations/versions/0002_catalog_payments_billers_edges.py` that are summarized by group above (Catalog input fields, Reconciliation settlement/difference tables, Biller callback table) should be listed verbatim once verified against the migration file.
+- **Unused for now:** `bill_inquiry` (Payments) and `refund_request` (Accounts & Wallet, for the optional refund requests of FR-27) exist in migration `0002` but no code writes them yet; ownership is fixed so they can be used without another decision.

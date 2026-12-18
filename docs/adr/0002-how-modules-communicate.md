@@ -34,8 +34,9 @@ split into services without rewriting Payments.
 - **Contract first.** The ports and the data they exchange are written in
   `docs/contracts/payments.md` (v1.0) and `docs/contracts/money-core.md`.
 - **Money stays in one transaction.** Modules share one database session. Services only
-  `flush()`; `PaymentService` owns `commit()` and `rollback()`, and commits before the biller
-  HTTP call, so a slow biller never holds a database transaction open.
+  `flush()`; `PaymentService` owns `commit()` and `rollback()`, and the request commits once at
+  the end, so the hold, the biller result, the capture or release, the fee, the commission and
+  the audit rows are saved together or not at all (see `docs/contracts/payments.md`, section 0).
 - **Events for side effects.** After a state change commits, Payments calls
   `NotificationPort.publish(event_name, payload)`. The payload always has `event_id`,
   `customer_id` and `payment_reference`; consumers deduplicate on `event_id`. A failing

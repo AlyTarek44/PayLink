@@ -5,8 +5,20 @@ from typing import Protocol
 from app.modules.payments.domain.payment import Payment, PaymentState
 
 
+class DuplicatePaymentError(Exception):
+    """Raised when a payment reference is already stored (another request claimed it first)."""
+
+    def __init__(self, payment_reference: str) -> None:
+        super().__init__(f"Payment reference '{payment_reference}' already exists")
+        self.payment_reference = payment_reference
+
+
 class PaymentRepository(Protocol):
     """Storage operations used by PaymentService."""
+
+    def create(self, payment: Payment) -> None:
+        """Store a new payment; raise DuplicatePaymentError if its reference already exists."""
+        ...
 
     def save(self, payment: Payment) -> None:
         """Save or update a payment."""
@@ -31,6 +43,11 @@ class InMemoryPaymentRepository:
     def __init__(self) -> None:
         self._payments: dict[str, Payment] = {}
         self._attempt_times: dict[int, list[datetime]] = {}
+
+    def create(self, payment: Payment) -> None:
+        if payment.reference in self._payments:
+            raise DuplicatePaymentError(payment.reference)
+        self._payments[payment.reference] = payment
 
     def save(self, payment: Payment) -> None:
         self._payments[payment.reference] = payment

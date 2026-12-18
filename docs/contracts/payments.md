@@ -3,6 +3,23 @@
 **Owner:** Person B (Payment Processing and Fraud Checks)  
 **Consumers:** API, Accounts and Wallet, Biller Catalog, Biller Integration, Fees and Commissions, Notifications, Reconciliation, support  
 **Status:** v1.0, agreed through pull request review. `[Official]` = fixed by the brief or Phase 1 files; `[Proposed]` = our own choice.
+## 0. As built in Phase 2 (read this first).
+
+This contract was written in Phase 1, and its `[Proposed]` parts were choices to agree on. This section records what the team built and why, so the rest of the document is read against it. Where a line below and a later section disagree, this section is the current behaviour.
+
+| Topic | Phase 1 proposal | Built in Phase 2 | Why |
+|---|---|---|---|
+| Request shape | `Idempotency-Key` header and `{"inquiry_id": 91}`; reference from a DB sequence | JSON body with `idempotency_key`, `payment_reference` (client-generated, unique, max 64), `customer_id`, `service_code`, `input_values`, `amount`, optional `agent_id` and `who`. The quote comes from `POST /api/v1/payments/inquiry` and is not stored. | Every client (load test, mock flows, UI) sends one JSON body; the unique `payment.reference` index already guards duplicates. |
+| Agent identity | From authentication, `POST /api/v1/agents/payments` | `agent_id` in the body of `POST /api/v1/payments/agent-pay` | The system has no authentication layer; the brief does not ask for one. |
+| Status codes | `201` resolved, `202` pending, `422` rejected, `200` replay | `201` for `Completed`, `Refunded` and `Rejected`; `202` for `Unknown` and `SentToBiller`; `200` for a replay; `409` for a key reused with another body; `404` for an unknown customer; `503` when limits are not configured | A `Rejected` payment is a stored resource with a reference, so it is created (`201`); `rejection_reason` in the body gives the clear reason (FR-18). |
+| Response body | `reference, amount, fee, total, state, rejection_reason, failure_reason` | The same, plus `customer_id` | As proposed. |
+| Idempotency | Insert `Payment` (`Initiated`) then its key, in one transaction | As proposed: the payment and key are claimed before any money moves. A simultaneous duplicate waits for the first transaction and returns its result. | Hard case 1. |
+| Transaction boundary | Commit before the biller call | One transaction per request, including the biller call. `Failed` and `Refunded` are saved together, so there is no `FailedPaymentReleaseWorker`, and a synchronous biller call never leaves a stale `SentToBiller`, so there is no `SentToBillerUnknownSweeper`. | Simpler and atomic. If the process dies after the biller confirmed, the whole request rolls back and the nightly reconciliation flags the payment as `NOT_FOUND_IN_PAYLINK` for support. |
+| State history | First row `[*] -> Initiated` | History starts at the first move (`Initiated -> ...`); `Initiated` is the stored starting state | No information is lost; every move after creation has a row. |
+| Limits | From configuration | `limit_policy` and `velocity_policy` are read on every payment; if they are missing the payment is refused (`503`), never paid with code values | Brief section 2.6: configuration, not code. |
+| Late results | Callback, retry and sweepers call `apply_biller_result`; `PaymentBecameUnknown` event | `apply_biller_result` is called by reconciliation, `POST /{reference}/biller-result`, and Person C's TopUpNet callback route and 1/5/15-minute re-query worker. There is no `PaymentBecameUnknown` event; scheduling the re-queries is Person C's. | Ownership split in section 5. |
+| History list | `GET /api/v1/payments?limit=...` | Not built. Customer history is `GET /api/v1/wallets/{id}/history` (Person A, FR-3); support uses `GET /api/v1/payments/{reference}` and `/history` (FR-20). | Covers FR-3 and FR-20 without a second list. |
+
 ## 1. Scope.
 
 Payment Processing owns bill inquiries and quotes, payment creation, idempotency, orchestration, payment state and state history, and applying biller outcomes. Fraud Checks owns the ordered payment rules and their rejection reasons. Payment Processing calls other modules through the interfaces in section 7. It does not own wallet ledger entries, fee policy, catalog data, biller protocols or callback validation, notification delivery, or reconciliation files. `[Official]`
