@@ -6,19 +6,33 @@ Required outcome (Student Brief Section 2.7, NFR-2):
 - Zero double charges; 100% of ledger entries remain audited.
 """
 
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from pathlib import Path
 
-from sqlalchemy import create_engine, event
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, event, text
 
-from app.core.database import Base, create_session_factory
+from app.core.database import Base, create_db_engine, create_session_factory
 from app.core.errors import InsufficientFundsError
 from app.core.seed import seed_money_config
 from app.modules.accounts.accounts_service import AccountsService
 from app.modules.accounts.models import TopUpMethod
 from app.modules.accounts.wallet_service import WalletService
 from app.modules.audit.service import AuditService
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _alembic_config(url: str) -> Config:
+    config = Config(str(ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / "migrations"))
+    config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    return config
 
 
 def _create_concurrent_sqlite_engine(db_path: str):
@@ -44,10 +58,7 @@ def _create_concurrent_sqlite_engine(db_path: str):
     return engine
 
 
-def test_hard_case_4_simultaneous_payments_balance_covers_only_one(tmp_path):
-    db_file = tmp_path / "hard_case_4.db"
-    engine = _create_concurrent_sqlite_engine(str(db_file))
-    Base.metadata.create_all(engine)
+def _run_simultaneous_holds(engine) -> None:
     session_factory = create_session_factory(engine)
 
     with session_factory() as setup_session:
@@ -93,4 +104,46 @@ def test_hard_case_4_simultaneous_payments_balance_covers_only_one(tmp_path):
         assert bal.held == Decimal("352.50")
         assert audit.verify_money_movement_audit().compliant is True
 
-    engine.dispose()
+
+def test_hard_case_4_simultaneous_payments_balance_covers_only_one(tmp_path):
+    db_file = tmp_path / "hard_case_4.db"
+    engine = _create_concurrent_sqlite_engine(str(db_file))
+    try:
+        Base.metadata.create_all(engine)
+        _run_simultaneous_holds(engine)
+    finally:
+        engine.dispose()
+
+
+def test_hard_case_4_simultaneous_payments_postgres():
+    """Run Hard Case 4 against PostgreSQL to exercise real SELECT ... FOR UPDATE row locking."""
+    url = os.getenv("TEST_DATABASE_URL", "").strip()
+    if not url:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    if "test" not in url.rsplit("/", 1)[-1]:
+        pytest.skip("TEST_DATABASE_URL must point to a throwaway test database")
+
+    reset_engine = create_engine(url, future=True)
+    with reset_engine.begin() as connection:
+        connection.execute(text("DROP SCHEMA public CASCADE"))
+        connection.execute(text("CREATE SCHEMA public"))
+    reset_engine.dispose()
+
+    command.upgrade(_alembic_config(url), "head")
+
+    engine = create_db_engine(url)
+    executed_sql: list[str] = []
+    sql_lock = threading.Lock()
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _record_sql(_conn, _cursor, statement, _parameters, _context, _executemany):
+        with sql_lock:
+            executed_sql.append(statement)
+
+    try:
+        assert engine.dialect.name == "postgresql"
+        _run_simultaneous_holds(engine)
+    finally:
+        engine.dispose()
+
+    assert any("FOR UPDATE" in sql.upper() for sql in executed_sql)
