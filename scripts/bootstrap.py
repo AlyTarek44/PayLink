@@ -11,6 +11,7 @@ from alembic.config import Config
 
 from app.core.database import create_db_engine, create_session_factory
 from app.core.seed import seed_money_config
+from app.modules.catalog.seed import seed_catalog
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -25,11 +26,12 @@ def migrate(database_url: str | None = None) -> None:
 
 
 def seed(database_url: str | None = None) -> None:
-    """Insert the default limits, fee rules, commission rate and staff accounts."""
+    """Insert default limits, fee rules, commission rate, staff accounts and the biller catalog."""
     engine = create_db_engine(database_url)
     session = create_session_factory(engine)()
     try:
         seed_money_config(session)
+        seed_catalog(session)
         session.commit()
     finally:
         session.close()

@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.broker.factory import build_event_publisher  # Person D: wires Notifications
 from app.core.database import get_db
 from app.modules.accounts.wallet_service import WalletService
 from app.modules.audit.service import AuditService
@@ -198,6 +199,9 @@ def get_payment_service(
         resolved_biller: BillerGateway = (
             biller if biller is not None else _FactoryBillerGateway(catalog_tracker)
         )
+        # Person D: events go to Notifications (in-process or Redis, see EVENT_BUS).
+        if notifications is None:
+            notifications = build_event_publisher(db)
     else:
         repository = InMemoryPaymentRepository()
         idempotency = InMemoryIdempotencyStore()

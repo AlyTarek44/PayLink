@@ -1,6 +1,6 @@
 """Load test: N requests per second for a fixed time (brief NFR: 100 payments/s for 1 minute).
 
-    python scripts/load_test.py --scenario pay    --rate 100 --seconds 60   # inquiry + payment
+    python scripts/load_test.py --scenario pay    --rate 100 --seconds 60   # real payments
     python scripts/load_test.py --scenario topup  --rate 100 --seconds 60   # works today
     python scripts/load_test.py --scenario health --rate 100 --seconds 10   # tool sanity check
 
@@ -12,6 +12,8 @@ or more than 1% errors). Uses only httpx, which is already a dependency.
 
 import argparse
 import asyncio
+import collections
+import math
 import statistics
 import sys
 import time
@@ -44,8 +46,14 @@ async def run(args: argparse.Namespace) -> int:
     async with httpx.AsyncClient(base_url=args.url, timeout=args.timeout, limits=limits) as client:
         customers: list[int] = []
         if args.scenario in {"pay", "topup"}:
-            customers = await make_customers(client, args.customers, "1000000.00")
+            count = args.customers
+            if args.scenario == "pay":
+                # Fraud rule: at most 10 payments per customer per hour, so spread the load.
+                count = max(count, math.ceil(args.rate * args.seconds / 9))
+            customers = await make_customers(client, count, "1000000.00")
         counter = 0
+        run_id = uuid.uuid4().hex[:8]
+        states: collections.Counter[str] = collections.Counter()
 
         async def one() -> tuple[bool, float]:
             nonlocal counter
@@ -62,20 +70,19 @@ async def run(args: argparse.Namespace) -> int:
                     )
                 else:
                     cid = customers[counter % len(customers)]
-                    inquiry = await client.post(
-                        "/api/v1/payments/inquiries",
-                        json={
-                            "customer_id": cid,
-                            "service_code": args.service_code,
-                            "input_values": {args.field: "M-100"},
-                        },
-                    )
-                    inquiry.raise_for_status()
                     response = await client.post(
                         "/api/v1/payments",
-                        json={"inquiry_id": inquiry.json()["inquiry_id"]},
-                        headers={"Idempotency-Key": str(uuid.uuid4())},
+                        json={
+                            "idempotency_key": str(uuid.uuid4()),
+                            "payment_reference": f"PAY-LT-{run_id}-{counter:07d}",
+                            "customer_id": cid,
+                            "service_code": args.service_code,
+                            "input_values": {args.field: args.meter},
+                            "amount": "100.00",
+                        },
                     )
+                    if response.status_code < 400:
+                        states[response.json().get("state", "?")] += 1
                 return response.status_code < 400, time.perf_counter() - started
             except httpx.HTTPError:
                 return False, time.perf_counter() - started
@@ -102,6 +109,8 @@ async def run(args: argparse.Namespace) -> int:
 
     print(f"scenario={args.scenario} target={args.rate}/s for {args.seconds}s")
     print(f"sent={len(results)} ok={ok} errors={errors} achieved={achieved:.1f}/s")
+    if states:
+        print("payment states:", dict(states))
     print(
         f"latency ms: mean={statistics.mean(latencies) * 1000:.1f} p50={pct(0.5):.1f} "
         f"p95={pct(0.95):.1f} p99={pct(0.99):.1f} max={latencies[-1] * 1000:.1f}"
@@ -124,6 +133,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=10.0)
     parser.add_argument("--service-code", default="ELECTROCO")
     parser.add_argument("--field", default="meter_number")
+    parser.add_argument("--meter", default="000000001", help="value for the input field")
     return asyncio.run(run(parser.parse_args()))
 
 

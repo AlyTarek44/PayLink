@@ -9,4 +9,4 @@ COPY migrations ./migrations
 COPY scripts ./scripts
 EXPOSE 8000
 # Apply migrations and seed configuration, then start the API.
-CMD ["sh", "-c", "python -m scripts.bootstrap && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "python -m scripts.bootstrap && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-4}"]

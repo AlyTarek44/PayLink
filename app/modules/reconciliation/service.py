@@ -18,7 +18,8 @@ from app.modules.reconciliation.parser import parse_settlement_csv
 from app.modules.reconciliation.ports import PaymentReader, PaymentSummary, UnknownResolver
 
 COMPLETED = "Completed"
-FAILED = "Failed"
+# Payments ends a refused payment as Failed then Refunded; a Rejected one never reached the biller.
+FAILED_STATES = {"Failed", "Refunded", "Rejected"}
 UNKNOWN = "Unknown"
 
 
@@ -96,7 +97,7 @@ class ReconciliationService:
     ) -> None:
         if payment is None:
             self._flag(report, DifferenceType.NOT_FOUND_IN_PAYLINK, reference, record=record)
-        elif payment.state == FAILED:
+        elif payment.state in FAILED_STATES:
             # Hard case 7: PayLink says Failed but the biller settled it. Support decides.
             self._flag(report, DifferenceType.FAILED_BUT_IN_FILE, reference, payment, record)
         elif payment.amount != record.amount:

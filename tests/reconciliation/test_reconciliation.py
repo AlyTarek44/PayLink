@@ -98,6 +98,17 @@ def test_hard_case_7_failed_payment_listed_in_file_is_flagged_for_review(session
     assert fake.resolved == []  # nothing is changed automatically
 
 
+def test_hard_case_7_refunded_payment_listed_in_file_is_flagged_too(session):
+    """Payments ends a refused payment as Refunded (Failed then Refunded); same review."""
+    _run(
+        session,
+        [_pay("PAY-2026-000008", "90.00", "Refunded")],
+        ["PAY-2026-000008,90.00,EC-8,2026-12-10T10:00:00Z"],
+    )
+
+    assert _differences(session) == [("FAILED_BUT_IN_FILE", "PAY-2026-000008")]
+
+
 def test_completed_payment_missing_from_file_is_flagged(session):
     _run(session, [_pay("PAY-2026-000002", "10.00", "Completed")], [])
 
